@@ -106,6 +106,8 @@ Aliases/functions may set `"shell": "powershell"`. Omitted `shell` stays POSIX-o
 
 Tracked packages only; the checker never plans or applies OS vendor or firmware updates. Use `genv upgrade` for those. Not a remote SSH updater. The scheduled `__run-once` job is non-interactive: it never prompts for sudo/UAC. Packages that need elevation are skipped and logged; run `genv upgrade` from a terminal (or an elevated Windows session) to apply them.
 
+`genv updates preflight` reports that same policy before anything runs. It reads `updates.only`, `updates.skip`, `updates.onlyManagers`, and `updates.skipManagers`, plus version pins, manager availability, external `allowBackgroundExecution`, system-scope elevation, and services whose health check cannot run unattended. Every row says the update was not checked. It does not refresh an index, query a registry, prompt, write the spec or lock, or run `sudo` unless `--probe-sudo` is passed. `--probe-sudo` runs `sudo -n true` and never prompts. On Windows it never attempts UAC. A registered check-only timer does not upgrade anything.
+
 `genv updates start` registers the checker with systemd --user (Linux),
 launchd (macOS), or Task Scheduler / `schtasks` (Windows).
 

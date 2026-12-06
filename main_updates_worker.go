@@ -128,7 +128,7 @@ func updatesRunOnceBody(ctx context.Context, logger *slog.Logger, f *schema.Genv
 			return code
 		}
 	}
-	filters := output.UpgradeFilters{Only: cfg.Only, Skip: cfg.Skip, OnlyManager: cfg.OnlyManagers, SkipManager: cfg.SkipManagers, HooksSkipped: true}
+	filters := updatesWorkerFilters(cfg)
 	planStarted := time.Now()
 	plan, err := updatesBuildPlan(upgrade.UpgradeOptions{
 		Spec:       f,
@@ -309,6 +309,20 @@ func rotateUpdatesLog(path string) error {
 		return fmt.Errorf("rotate updates log: %w", err)
 	}
 	return nil
+}
+
+// updatesWorkerFilters is the filter set the scheduled worker passes to the
+// planner. Preflight uses the same mapping and does not accept filter flags.
+func updatesWorkerFilters(cfg *schema.UpdatesConfig) output.UpgradeFilters {
+	filters := output.UpgradeFilters{HooksSkipped: true}
+	if cfg == nil {
+		return filters
+	}
+	filters.Only = cfg.Only
+	filters.Skip = cfg.Skip
+	filters.OnlyManager = cfg.OnlyManagers
+	filters.SkipManager = cfg.SkipManagers
+	return filters
 }
 
 func isUpdatesConfigDriftWarning(warn string) bool {

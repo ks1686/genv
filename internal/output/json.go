@@ -167,6 +167,73 @@ type ServiceStatusResult struct {
 	Entries []ServiceStatusEntry `json:"entries"`
 }
 
+// PreflightIdentity is who would run the scheduled worker.
+type PreflightIdentity struct {
+	User       string `json:"user"`
+	Euid       string `json:"euid"`
+	Supervisor string `json:"supervisor"`
+}
+
+// PreflightScheduler is the registered timer and the spec's updates block.
+// Mode is "check-only" or "autoApply". A check-only timer does not upgrade.
+type PreflightScheduler struct {
+	Registered bool   `json:"registered"`
+	Enabled    bool   `json:"enabled"`
+	Executing  bool   `json:"executing"`
+	Interval   string `json:"interval,omitempty"`
+	Mode       string `json:"mode"`
+	Notify     bool   `json:"notify"`
+	Detail     string `json:"detail,omitempty"`
+}
+
+// PreflightRowOut is one tracked package in a preflight report.
+// Update is always "not checked": preflight does not ask whether a newer
+// version exists.
+type PreflightRowOut struct {
+	ID       string `json:"id"`
+	Manager  string `json:"manager"`
+	Scope    string `json:"scope"`
+	Verdict  string `json:"verdict"`
+	Update   string `json:"update"`
+	Reason   string `json:"reason"`
+	NextStep string `json:"nextStep,omitempty"`
+}
+
+// PreflightRefresh is an index refresh the worker would run or skip.
+type PreflightRefresh struct {
+	Manager string `json:"manager"`
+	Verdict string `json:"verdict"`
+	Reason  string `json:"reason"`
+}
+
+// PreflightSummary counts rows by verdict.
+type PreflightSummary struct {
+	Eligible int `json:"eligible"`
+	Deferred int `json:"deferred"`
+	Excluded int `json:"excluded"`
+	Unknown  int `json:"unknown"`
+}
+
+// PreflightResult is the Data payload for `genv updates preflight --json`.
+type PreflightResult struct {
+	SpecPath  string             `json:"specPath"`
+	LockPath  string             `json:"lockPath,omitempty"`
+	Target    string             `json:"target,omitempty"`
+	Identity  PreflightIdentity  `json:"identity"`
+	Scheduler PreflightScheduler `json:"scheduler"`
+	Filters   UpgradeFilters     `json:"filters"`
+	Scope     string             `json:"scope"`
+	ScopeNote string             `json:"scopeNote"`
+	Update    string             `json:"update"`
+	Privilege string             `json:"privilege"`
+	Note      string             `json:"note"`
+	Rows      []PreflightRowOut  `json:"rows"`
+	Refresh   []PreflightRefresh `json:"refresh"`
+	Summary   PreflightSummary   `json:"summary"`
+	Warnings  []string           `json:"warnings,omitempty"`
+	Errors    []string           `json:"errors,omitempty"`
+}
+
 // Write serializes env to w as a single JSON line followed by a newline.
 func Write(w io.Writer, env Envelope) error {
 	return json.NewEncoder(w).Encode(env)

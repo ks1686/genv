@@ -1,6 +1,10 @@
 package external
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/ks1686/genv/internal/schema"
+)
 
 func TestExecutionPolicy(t *testing.T) {
 	tests := []struct {
@@ -24,5 +28,45 @@ func TestExecutionPolicy(t *testing.T) {
 				t.Fatalf("CheckExecutionPolicy() error=%v, wantDenied=%v", err, tt.wantDenied)
 			}
 		})
+	}
+}
+
+func TestBackgroundPolicy(t *testing.T) {
+	host := Host{OS: "linux", Arch: "amd64"}
+	base := func(install schema.ExternalInstall, allow bool) schema.Package {
+		return schema.Package{ID: "tool", External: &schema.ExternalRecipe{
+			AllowBackgroundExecution: allow,
+			Platforms: []schema.ExternalPlatform{{
+				OS: []string{"linux"}, Arch: []string{"amd64"}, Install: install,
+			}},
+		}}
+	}
+	got := BackgroundPolicy(base(schema.ExternalInstall{Type: "script", Scope: "user"}, false), host)
+	if !got.Deferred || got.NeedsElevation || got.Unknown {
+		t.Fatalf("script without consent = %+v", got)
+	}
+	opted := BackgroundPolicy(base(schema.ExternalInstall{Type: "script", Scope: "user"}, true), host)
+	if opted.Deferred || opted.NeedsElevation || opted.Unknown || opted.RuntimeNote == "" {
+		t.Fatalf("opted-in user script = %+v", opted)
+	}
+	direct := BackgroundPolicy(base(schema.ExternalInstall{Type: "direct", Scope: "user", Destination: "~/bin/tool"}, false), host)
+	if direct.Deferred || direct.NeedsElevation || direct.Unknown || direct.RuntimeNote == "" {
+		t.Fatalf("user-scope direct = %+v", direct)
+	}
+	system := BackgroundPolicy(base(schema.ExternalInstall{Type: "direct", Scope: "system", Destination: "/usr/local/bin/tool"}, false), host)
+	if !system.NeedsElevation || system.Deferred || system.Unknown {
+		t.Fatalf("system-scope direct = %+v", system)
+	}
+	blockedScript := BackgroundPolicy(base(schema.ExternalInstall{Type: "script", Scope: "system"}, false), host)
+	if !blockedScript.Deferred || blockedScript.NeedsElevation {
+		t.Fatalf("system script without consent = %+v, want deferred before elevation", blockedScript)
+	}
+	missing := BackgroundPolicy(schema.Package{ID: "tool"}, host)
+	if !missing.Unknown {
+		t.Fatalf("missing recipe = %+v", missing)
+	}
+	none := BackgroundPolicy(base(schema.ExternalInstall{Type: "direct", Scope: "user", Destination: "~/bin/tool"}, false), Host{OS: "darwin", Arch: "arm64"})
+	if !none.Unknown {
+		t.Fatalf("unmatched host = %+v", none)
 	}
 }

@@ -6,12 +6,33 @@ import (
 	"github.com/ks1686/genv/internal/genvfile"
 )
 
-const unattendedElevationReason = "requires elevation (unattended)"
+// UnattendedElevationReason is the skip text the scheduler logs when a
+// command needs privileges and this process cannot provide them without a
+// prompt. Preflight reuses it so the two reports stay identical.
+const UnattendedElevationReason = "requires elevation (unattended)"
 
 // canElevateWithoutPrompt reports whether this process can already perform
 // privileged package actions without a GUI/UAC/sudo password prompt.
-// Tests replace it.
+// It is the only function that runs `sudo -n true`. Tests replace it.
 var canElevateWithoutPrompt = defaultCanElevateWithoutPrompt
+
+// ProcessElevated reports whether this process already holds the privileges
+// unattended package actions need: euid 0 on Unix, an elevated token on Windows.
+func ProcessElevated() bool {
+	return processElevated()
+}
+
+// PrivilegeProbe is the scheduler's non-interactive elevation check.
+// The default calls canElevateWithoutPrompt. Tests replace this function.
+// Callers that must not run sudo leave it untouched.
+var PrivilegeProbe = func() bool { return canElevateWithoutPrompt() }
+
+// RequiresElevationUnattended reports whether an unattended run would need
+// privileges for argv. It rewrites a leading sudo to `sudo -n` and uses the
+// same command switch as the scheduler. It does not probe and does not run sudo.
+func RequiresElevationUnattended(argv []string) bool {
+	return commandNeedsElevation(withNoninteractiveSudo(argv))
+}
 
 func defaultCanElevateWithoutPrompt() bool {
 	if processElevated() {
@@ -88,9 +109,9 @@ func skipUnattendedElevation(unattended bool, argv []string) bool {
 }
 
 func skippedElevation(lps []genvfile.LockedPackage, argv []string) []SkippedPackage {
-	reason := unattendedElevationReason
+	reason := UnattendedElevationReason
 	if len(argv) > 0 {
-		reason = unattendedElevationReason + ": " + argv[0]
+		reason = UnattendedElevationReason + ": " + argv[0]
 	}
 	out := make([]SkippedPackage, 0, len(lps))
 	for _, lp := range lps {
@@ -107,5 +128,5 @@ func skippedElevation(lps []genvfile.LockedPackage, argv []string) []SkippedPack
 }
 
 func refreshSkipWarning(managers []string) string {
-	return "skipping refresh for " + strings.Join(managers, ",") + ": " + unattendedElevationReason
+	return "skipping refresh for " + strings.Join(managers, ",") + ": " + UnattendedElevationReason
 }

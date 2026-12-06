@@ -24,6 +24,8 @@ func updatesCmd(args []string) int {
 		return exitOK
 	case "check":
 		return updatesCheckCmd(args[1:])
+	case "preflight":
+		return updatesPreflightCmd(args[1:])
 	case "start":
 		return updatesStartCmd(args[1:])
 	case "stop":
@@ -39,13 +41,14 @@ func updatesCmd(args []string) int {
 }
 
 func printUpdatesUsage() {
-	fPrintln(os.Stderr, "usage: genv updates <check|start|stop|status> [flags]")
+	fPrintln(os.Stderr, "usage: genv updates <check|preflight|start|stop|status> [flags]")
 	fPrintln(os.Stderr)
 	fPrintln(os.Stderr, "subcommands:")
-	fPrintln(os.Stderr, "  check   Plan available updates for genv-tracked packages only")
-	fPrintln(os.Stderr, "  start   Register the managed background updates checker")
-	fPrintln(os.Stderr, "  stop    Stop and unregister the managed background updates checker")
-	fPrintln(os.Stderr, "  status  Show managed background updates checker status")
+	fPrintln(os.Stderr, "  check      Plan available updates for genv-tracked packages only")
+	fPrintln(os.Stderr, "  preflight  Show the effective unattended policy without changing anything")
+	fPrintln(os.Stderr, "  start      Register the managed background updates checker")
+	fPrintln(os.Stderr, "  stop       Stop and unregister the managed background updates checker")
+	fPrintln(os.Stderr, "  status     Show managed background updates checker status")
 }
 
 func updatesCheckCmd(args []string) int {

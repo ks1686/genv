@@ -154,6 +154,7 @@ _genv() {
 			local -a updates_cmds
 			updates_cmds=(
 				'check:Plan available updates for genv-tracked packages only'
+				'preflight:Show the effective unattended policy without changing anything'
 				'start:Register the managed background updates checker'
 				'stop:Stop and unregister the managed background updates checker'
 				'status:Show managed background updates checker status'
@@ -178,6 +179,15 @@ _genv() {
 						'--skip-manager=[Managers to skip]:managers:' \
 						'--host=[Host name for host-specific records]:host:' \
 						'--target=[Portable target id for current schemaVersion specs]:target:'
+					;;
+				preflight)
+					_arguments \
+						'--file=[Path to genv.json]:path:_files' \
+						'--lock-file=[Path to genv lock file]:path:_files' \
+						'--json[Emit machine-readable JSON to stdout]' \
+						'--host=[Host name for host-specific records]:host:' \
+						'--target=[Portable target id for current schemaVersion specs]:target:' \
+						'--probe-sudo[Run the scheduler sudo -n true probe; never prompts]'
 					;;
 				start)
 					_arguments \

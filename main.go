@@ -5577,6 +5577,9 @@ Upgrade-specific flags:
 
 Updates-specific flags:
   check                         Plan available updates for genv-tracked packages only
+  preflight                     Show the effective unattended policy (no refresh, prompt, or write)
+  preflight --probe-sudo        Run the scheduler sudo -n true probe; never prompts
+  preflight --json              Emit the preflight report as JSON
   start                         Register the managed background checker (no auto-apply unless updates.autoApply:true)
   stop                          Stop and unregister the managed background checker
   status                        Show managed background checker status

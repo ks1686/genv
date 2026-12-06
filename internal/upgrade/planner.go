@@ -73,127 +73,19 @@ func BuildPlan(opts Options) (Plan, error) {
 func BuildUpgradePlan(opts UpgradeOptions) (UpgradePlan, error) {
 	var plan UpgradePlan
 
-	for _, m := range opts.Filters.OnlyManager {
-		if !schema.KnownManagers[m] {
-			return plan, fmt.Errorf("unknown manager %q in --only-manager", m)
-		}
+	filteredPackages, skippedByFilter, filterWarnings, err := ApplyFilters(opts.Spec, opts.Lock, opts.Filters)
+	if err != nil {
+		return plan, err
 	}
-	for _, m := range opts.Filters.SkipManager {
-		if !schema.KnownManagers[m] {
-			return plan, fmt.Errorf("unknown manager %q in --skip-manager", m)
-		}
-	}
-
-	packagesByID := make(map[string]schema.Package, len(opts.Spec.Packages))
-	for _, p := range opts.Spec.Packages {
-		packagesByID[p.ID] = p
-	}
-
-	var allowedPackages []genvfile.LockedPackage
-	for _, lp := range opts.Lock.Packages {
-		if _, ok := packagesByID[lp.ID]; ok {
-			allowedPackages = append(allowedPackages, lp)
-		}
-	}
-
-	var filteredPackages []genvfile.LockedPackage
-	var skippedByFilter []resolver.SkippedPackage
-
-	onlySet := make(map[string]bool)
-	for _, o := range opts.Filters.Only {
-		onlySet[o] = true
-	}
-	skipSet := make(map[string]bool)
-	for _, s := range opts.Filters.Skip {
-		skipSet[s] = true
-	}
-	onlyMgrSet := make(map[string]bool)
-	for _, m := range opts.Filters.OnlyManager {
-		onlyMgrSet[m] = true
-	}
-	skipMgrSet := make(map[string]bool)
-	for _, m := range opts.Filters.SkipManager {
-		skipMgrSet[m] = true
-	}
-
-	matchedOnly := make(map[string]bool)
-	matchedSkip := make(map[string]bool)
-
-	for _, lp := range allowedPackages {
-		if len(onlyMgrSet) > 0 && !onlyMgrSet[lp.Manager] {
-			skippedByFilter = append(skippedByFilter, resolver.SkippedPackage{
-				ID:      lp.ID,
-				Manager: lp.Manager,
-				Reason:  "excluded by --only-manager",
-			})
-			continue
-		}
-		if len(onlyMgrSet) == 0 && skipMgrSet[lp.Manager] {
-			skippedByFilter = append(skippedByFilter, resolver.SkippedPackage{
-				ID:      lp.ID,
-				Manager: lp.Manager,
-				Reason:  "excluded by --skip-manager",
-			})
-			continue
-		}
-
-		isOnly := onlySet[lp.ID] || onlySet[lp.PkgName]
-		isSkip := skipSet[lp.ID] || skipSet[lp.PkgName]
-
-		if isOnly {
-			if onlySet[lp.ID] {
-				matchedOnly[lp.ID] = true
-			}
-			if onlySet[lp.PkgName] {
-				matchedOnly[lp.PkgName] = true
-			}
-		}
-		if isSkip {
-			if skipSet[lp.ID] {
-				matchedSkip[lp.ID] = true
-			}
-			if skipSet[lp.PkgName] {
-				matchedSkip[lp.PkgName] = true
-			}
-		}
-
-		if len(onlySet) > 0 && !isOnly {
-			skippedByFilter = append(skippedByFilter, resolver.SkippedPackage{
-				ID:      lp.ID,
-				Manager: lp.Manager,
-				Reason:  "excluded by --only",
-			})
-			continue
-		}
-		if len(onlySet) == 0 && isSkip {
-			skippedByFilter = append(skippedByFilter, resolver.SkippedPackage{
-				ID:      lp.ID,
-				Manager: lp.Manager,
-				Reason:  "excluded by --skip",
-			})
-			continue
-		}
-
-		filteredPackages = append(filteredPackages, lp)
-	}
-
-	for _, o := range opts.Filters.Only {
-		if !matchedOnly[o] {
-			plan.Warnings = append(plan.Warnings, fmt.Sprintf("config-drift: --only filter %q matched no tracked packages", o))
-		}
-	}
-	for _, s := range opts.Filters.Skip {
-		if !matchedSkip[s] {
-			plan.Warnings = append(plan.Warnings, fmt.Sprintf("config-drift: --skip filter %q matched no tracked packages", s))
-		}
-	}
+	plan.Warnings = append(plan.Warnings, filterWarnings...)
+	packagesByID := packageIndex(opts.Spec)
 
 	var upgradeablePackages []genvfile.LockedPackage
 	var externalActions []resolver.UpgradeAction
 	var skippedByConstraint []resolver.SkippedPackage
 	for _, lp := range filteredPackages {
 		pkg := packagesByID[lp.ID]
-		if lp.Manager == "external" && pkg.External != nil {
+		if trackedExternal(lp, pkg) {
 			latest := ""
 			if !opts.Filters.All {
 				var err error
@@ -216,11 +108,11 @@ func BuildUpgradePlan(opts UpgradeOptions) (UpgradePlan, error) {
 			externalActions = append(externalActions, resolver.UpgradeAction{LPs: []genvfile.LockedPackage{lp}, Cmd: []string{"external-release"}, External: &pkgCopy, RemoteVersion: latest})
 			continue
 		}
-		if pkg.Version != "" {
+		if nativeVersionPinned(lp, pkg) {
 			skippedByConstraint = append(skippedByConstraint, resolver.SkippedPackage{
 				ID:      lp.ID,
 				Manager: lp.Manager,
-				Reason:  "version-constrained package requires an explicit compatible target",
+				Reason:  versionConstraintReason,
 			})
 			continue
 		}
