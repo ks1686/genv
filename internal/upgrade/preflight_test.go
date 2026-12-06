@@ -88,6 +88,9 @@ func TestBuildPreflight_classifiesTrackedPackagesWithoutCallingManagers(t *testi
 	}
 	t.Cleanup(func() { resolver.PrivilegeProbe = origProbe })
 
+	// An OS-absolute destination. "/usr/local/bin/sys" is not absolute on
+	// Windows, and expandDestination rejects it.
+	sysDest := filepath.Join(t.TempDir(), "sys")
 	spec := &schema.GenvFile{Packages: []schema.Package{
 		{ID: "git"},
 		{ID: "curl"},
@@ -97,7 +100,7 @@ func TestBuildPreflight_classifiesTrackedPackagesWithoutCallingManagers(t *testi
 		{ID: "untracked"},
 		externalRecipe("installer", "", false, schema.ExternalInstall{Type: "script", Scope: "user"}),
 		externalRecipe("direct", "", false, schema.ExternalInstall{Type: "direct", Scope: "user", Destination: "~/bin/direct"}),
-		externalRecipe("sys", "", false, schema.ExternalInstall{Type: "direct", Scope: "system", Destination: "/usr/local/bin/sys"}),
+		externalRecipe("sys", "", false, schema.ExternalInstall{Type: "direct", Scope: "system", Destination: sysDest}),
 	}}
 	lock := &genvfile.LockFile{Packages: []genvfile.LockedPackage{
 		{ID: "git", Manager: "brew", PkgName: "git"},
@@ -145,7 +148,7 @@ func TestBuildPreflight_classifiesTrackedPackagesWithoutCallingManagers(t *testi
 	if direct.Verdict != VerdictEligible || !strings.Contains(direct.Reason, "checked at run time") {
 		t.Fatalf("direct = %+v, want eligible user-scope external with runtime checks", direct)
 	}
-	sysNeeds, sysErr := externalpkg.SystemWriteNeedsElevation("/usr/local/bin/sys")
+	sysNeeds, sysErr := externalpkg.SystemWriteNeedsElevation(sysDest)
 	if sysErr != nil {
 		t.Fatal(sysErr)
 	}
