@@ -349,7 +349,14 @@ func TestUpdatesPreflight_defersPackageWatchedByInteractiveService(t *testing.T)
 		t.Fatal(err)
 	}
 	lockPath := filepath.Join(dir, "genv.lock.json")
-	writeLock(t, lockPath, []genvfile.LockedPackage{{ID: "git", Manager: "brew", PkgName: "git"}})
+	if err := genvfile.WriteLock(lockPath, &genvfile.LockFile{
+		SchemaVersion: "10",
+		Target:        "ubuntu",
+		GOOS:          runtime.GOOS,
+		Packages:      []genvfile.LockedPackage{{ID: "git", Manager: "brew", PkgName: "git"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
 	withUpdatesSupervisor(t, &fakeUpdatesSupervisor{supported: true})
 	origElev := preflightProcessElevated
 	preflightProcessElevated = func() bool { return false }
@@ -367,6 +374,131 @@ func TestUpdatesPreflight_defersPackageWatchedByInteractiveService(t *testing.T)
 	}
 	if !strings.Contains(out, "mode=autoApply") || strings.Contains(out, "eligible:") {
 		t.Fatalf("autoApply service watch should defer git:\n%s", out)
+	}
+}
+
+func TestUpdatesPreflight_ignoresProfileThatReplacesUpdates(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(dir, "xdg"))
+	bin := filepath.Join(dir, "bin")
+	if err := os.MkdirAll(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	brew := filepath.Join(bin, "brew")
+	body := "#!/bin/sh\nexit 0\n"
+	if runtime.GOOS == "windows" {
+		brew += ".cmd"
+		body = "@echo off\r\nexit /b 0\r\n"
+	}
+	if err := os.WriteFile(brew, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin)
+	specPath := filepath.Join(dir, "genv.json")
+	spec := `{"schemaVersion":"6","packages":[{"id":"git"}],"updates":{"enabled":true,"interval":"1h","autoApply":false}}`
+	if err := os.WriteFile(specPath, []byte(spec), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "profiles"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	profile := `{"schemaVersion":"6","packages":[],"updates":{"enabled":true,"interval":"1h","autoApply":true,"skip":["git"]}}`
+	if err := os.WriteFile(filepath.Join(dir, "profiles", "work.json"), []byte(profile), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	lockPath := filepath.Join(dir, "genv.lock.json")
+	if err := genvfile.WriteLock(lockPath, &genvfile.LockFile{
+		SchemaVersion: "1",
+		ActiveProfile: "work",
+		Packages:      []genvfile.LockedPackage{{ID: "git", Manager: "brew", PkgName: "git"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	withUpdatesSupervisor(t, &fakeUpdatesSupervisor{supported: false})
+	var code int
+	out := captureStdout(t, func() {
+		code = run([]string{"updates", "preflight", "--file", specPath, "--lock-file", lockPath})
+	})
+	if code != exitOK {
+		t.Fatalf("exit %d\n%s", code, out)
+	}
+	if !strings.Contains(out, "mode=check-only") || !strings.Contains(out, "skip=-") || !strings.Contains(out, "eligible:") {
+		t.Fatalf("profile must not change the timer policy:\n%s", out)
+	}
+	if strings.Contains(out, "excluded by updates.skip") || strings.Contains(out, "mode=autoApply") {
+		t.Fatalf("profile updates leaked into preflight:\n%s", out)
+	}
+}
+
+func TestUpdatesPreflight_refusesForeignPortableLock(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(dir, "xdg"))
+	specPath := filepath.Join(dir, "genv.json")
+	spec := `{"schemaVersion":"8","updates":{"enabled":true,"interval":"1h"},"targets":{"ubuntu":{"packages":[{"id":"git"}]}}}`
+	if err := os.WriteFile(specPath, []byte(spec), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	lockPath := filepath.Join(dir, "genv.lock.json")
+	if err := genvfile.WriteLock(lockPath, &genvfile.LockFile{
+		SchemaVersion: "8",
+		Packages:      []genvfile.LockedPackage{{ID: "git", Manager: "brew", PkgName: "git"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var code int
+	errOut := captureStderr(t, func() {
+		code = run([]string{"updates", "preflight", "--file", specPath, "--lock-file", lockPath, "--target", "ubuntu"})
+	})
+	if code != exitLogic || !strings.Contains(errOut, "foreign lock refused") {
+		t.Fatalf("exit %d\n%s", code, errOut)
+	}
+	before, err := os.ReadFile(lockPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(before), `"id": "git"`) {
+		t.Fatalf("foreign lock was rewritten:\n%s", before)
+	}
+}
+
+func TestUpdatesPreflight_unknownSpecManagerIsUsageError(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(dir, "xdg"))
+	specPath := filepath.Join(dir, "genv.json")
+	spec := `{
+	  "schemaVersion":"8",
+	  "adapters":{"claude-plugin":{"list":"claude plugin list --json","install":"claude plugin install {{id}}","remove":"claude plugin uninstall {{id}}"}},
+	  "updates":{"enabled":true,"interval":"1h","onlyManagers":["claude-plugin"]},
+	  "targets":{"ubuntu":{"packages":[{"id":"git"}]}}
+	}`
+	if err := os.WriteFile(specPath, []byte(spec), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	lockPath := filepath.Join(dir, "genv.lock.json")
+	if err := genvfile.WriteLock(lockPath, &genvfile.LockFile{
+		SchemaVersion: "8",
+		Target:        "ubuntu",
+		GOOS:          runtime.GOOS,
+		Packages:      []genvfile.LockedPackage{{ID: "git", Manager: "brew", PkgName: "git"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var code int
+	errOut := captureStderr(t, func() {
+		code = run([]string{"updates", "preflight", "--file", specPath, "--lock-file", lockPath, "--target", "ubuntu"})
+	})
+	if code != exitUsage || !strings.Contains(errOut, "updates.onlyManagers") || strings.Contains(errOut, "--only-manager") {
+		t.Fatalf("exit %d\n%s", code, errOut)
+	}
+	var jsonCode int
+	jsonOut := captureStdout(t, func() {
+		jsonCode = run([]string{"updates", "preflight", "--json", "--file", specPath, "--lock-file", lockPath, "--target", "ubuntu"})
+	})
+	if jsonCode != exitUsage || !strings.Contains(jsonOut, `"ok":false`) || strings.Contains(jsonOut, "--only-manager") {
+		t.Fatalf("json exit %d\n%s", jsonCode, jsonOut)
 	}
 }
 

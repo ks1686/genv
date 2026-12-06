@@ -12,7 +12,6 @@ import (
 
 	"github.com/ks1686/genv/internal/genvfile"
 	"github.com/ks1686/genv/internal/output"
-	"github.com/ks1686/genv/internal/profile"
 	"github.com/ks1686/genv/internal/resolver"
 	"github.com/ks1686/genv/internal/schema"
 	"github.com/ks1686/genv/internal/service"
@@ -49,12 +48,9 @@ func updatesPreflightCmd(args []string) int {
 	}
 
 	lockPath := lockPathForSpec(*file, *lockFile)
-	lfPreview, _ := genvfile.ReadLock(lockPath)
-	profileName := ""
-	if lfPreview != nil {
-		profileName = lfPreview.ActiveProfile
-	}
-	f, err := profile.LoadMerged(*file, profileName)
+	// The scheduled worker reads the base spec. Named profiles can replace
+	// updates.*, and the timer does not merge them.
+	f, err := genvfile.Read(*file)
 	if err != nil {
 		return updatesPreflightReadSpecError(*file, *jsonOut, err)
 	}
@@ -80,6 +76,13 @@ func updatesPreflightCmd(args []string) int {
 			return updatesPreflightReadLockError(*jsonOut, err)
 		}
 	}
+	if lf != nil && schema.IsPortableVersion(f.SchemaVersion) {
+		// Same refusal as __run-once. forceNew is false, so this does not
+		// back up or replace the lock.
+		if _, code := applyLockGate("updates preflight", lockPath, lf, activeTarget, resolver.Detect(), true, false, true, ""); code != exitOK {
+			return code
+		}
+	}
 
 	header := collectPreflightHeader(*file, lockPath, activeTarget, f)
 	header.privilege = preflightPrivilege(*probeSudo)
@@ -96,6 +99,23 @@ func updatesPreflightCmd(args []string) int {
 	}
 
 	result := preflightResult(header, filters, report)
+	if len(result.Errors) > 0 {
+		if *jsonOut {
+			if err := output.Write(os.Stdout, output.Envelope{
+				Version: output.SchemaVersion,
+				Command: "updates preflight",
+				OK:      false,
+				Errors:  result.Errors,
+			}); err != nil {
+				return exitIO
+			}
+			return exitUsage
+		}
+		for _, errText := range result.Errors {
+			fprintf(os.Stderr, "genv updates preflight: %s\n", errText)
+		}
+		return exitUsage
+	}
 	if *jsonOut {
 		return writeJSON(os.Stdout, output.Envelope{
 			Version: output.SchemaVersion,
@@ -295,7 +315,7 @@ func preflightResult(header preflightHeader, filters output.UpgradeFilters, repo
 	}
 	errs := make([]string, 0, len(report.Errors))
 	for _, errText := range report.Errors {
-		errs = append(errs, redactPreflight(errText))
+		errs = append(errs, redactPreflight(preflightFilterError(errText)))
 	}
 	target := header.target
 	if target == "" {
@@ -331,6 +351,12 @@ func preflightResult(header preflightHeader, filters output.UpgradeFilters, repo
 		Warnings:  warnings,
 		Errors:    errs,
 	}
+}
+
+func preflightFilterError(text string) string {
+	text = strings.ReplaceAll(text, "--only-manager", "updates.onlyManagers")
+	text = strings.ReplaceAll(text, "--skip-manager", "updates.skipManagers")
+	return text
 }
 
 func redactPreflight(text string) string {

@@ -42,24 +42,24 @@ func TestBackgroundPolicy(t *testing.T) {
 		}}
 	}
 	got := BackgroundPolicy(base(schema.ExternalInstall{Type: "script", Scope: "user"}, false), host)
-	if !got.Deferred || got.NeedsElevation || got.Unknown {
+	if !got.Deferred || len(got.SystemDestinations) != 0 || got.Unknown {
 		t.Fatalf("script without consent = %+v", got)
 	}
 	opted := BackgroundPolicy(base(schema.ExternalInstall{Type: "script", Scope: "user"}, true), host)
-	if opted.Deferred || opted.NeedsElevation || opted.Unknown || opted.RuntimeNote == "" {
+	if opted.Deferred || len(opted.SystemDestinations) != 0 || opted.Unknown || opted.RuntimeNote == "" {
 		t.Fatalf("opted-in user script = %+v", opted)
 	}
 	direct := BackgroundPolicy(base(schema.ExternalInstall{Type: "direct", Scope: "user", Destination: "~/bin/tool"}, false), host)
-	if direct.Deferred || direct.NeedsElevation || direct.Unknown || direct.RuntimeNote == "" {
+	if direct.Deferred || len(direct.SystemDestinations) != 0 || direct.Unknown || direct.RuntimeNote == "" {
 		t.Fatalf("user-scope direct = %+v", direct)
 	}
 	system := BackgroundPolicy(base(schema.ExternalInstall{Type: "direct", Scope: "system", Destination: "/usr/local/bin/tool"}, false), host)
-	if !system.NeedsElevation || system.Deferred || system.Unknown {
+	if len(system.SystemDestinations) != 1 || system.SystemDestinations[0] != "/usr/local/bin/tool" || system.Deferred || system.Unknown {
 		t.Fatalf("system-scope direct = %+v", system)
 	}
 	blockedScript := BackgroundPolicy(base(schema.ExternalInstall{Type: "script", Scope: "system"}, false), host)
-	if !blockedScript.Deferred || blockedScript.NeedsElevation {
-		t.Fatalf("system script without consent = %+v, want deferred before elevation", blockedScript)
+	if !blockedScript.Deferred || len(blockedScript.SystemDestinations) != 0 {
+		t.Fatalf("system script without consent = %+v, want deferred before a write check", blockedScript)
 	}
 	missing := BackgroundPolicy(schema.Package{ID: "tool"}, host)
 	if !missing.Unknown {

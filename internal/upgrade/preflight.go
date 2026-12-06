@@ -154,7 +154,7 @@ func BuildPreflight(opts PreflightOptions) PreflightReport {
 func classifyKept(lp genvfile.LockedPackage, pkg schema.Package, priv PrivilegeState) (PreflightRow, bool) {
 	row := newPreflightRow(lp)
 	if trackedExternal(lp, pkg) {
-		return classifyExternal(row, pkg, priv), false
+		return classifyExternal(row, pkg), false
 	}
 	if nativeVersionPinned(lp, pkg) {
 		row.Verdict = VerdictExcluded
@@ -182,7 +182,7 @@ func classifyNative(row PreflightRow, lp genvfile.LockedPackage, priv PrivilegeS
 	return row
 }
 
-func classifyExternal(row PreflightRow, pkg schema.Package, priv PrivilegeState) PreflightRow {
+func classifyExternal(row PreflightRow, pkg schema.Package) PreflightRow {
 	policy := externalpkg.BackgroundPolicy(pkg, externalpkg.CurrentHost())
 	switch {
 	case policy.Deferred:
@@ -195,10 +195,10 @@ func classifyExternal(row PreflightRow, pkg schema.Package, priv PrivilegeState)
 		row.Reason = policy.Reason
 		row.NextStep = "declare exactly one platform recipe for this host"
 		return row
-	case policy.NeedsElevation:
-		row = applyPrivilege(row, priv, "system-scope external install")
-		if row.Verdict == VerdictEligible && policy.RuntimeNote != "" {
-			row.Reason = row.Reason + "; " + policy.RuntimeNote
+	case len(policy.SystemDestinations) > 0:
+		row = classifySystemExternal(row, policy)
+		if row.Verdict != VerdictEligible {
+			return row
 		}
 	default:
 		row.Verdict = VerdictEligible
@@ -209,6 +209,40 @@ func classifyExternal(row PreflightRow, pkg schema.Package, priv PrivilegeState)
 		row.Verdict = VerdictUnknown
 		row.Reason = "version constraint is checked against the latest release at run time"
 		row.NextStep = "the version constraint is applied when a run can see the latest release; this report did not look"
+	}
+	return row
+}
+
+// classifySystemExternal decides a system-scope direct or archive write.
+// Passwordless sudo does not make the write eligible: the unattended installer
+// refuses to elevate and skips the package when the destination is not already
+// writable.
+func classifySystemExternal(row PreflightRow, policy externalpkg.StaticBackground) PreflightRow {
+	blocked := false
+	unresolved := false
+	for _, dest := range policy.SystemDestinations {
+		needs, err := externalpkg.SystemWriteNeedsElevation(dest)
+		if err != nil {
+			unresolved = true
+			continue
+		}
+		if needs {
+			blocked = true
+		}
+	}
+	switch {
+	case blocked:
+		row.Verdict = VerdictDeferred
+		row.Reason = resolver.UnattendedElevationReason + "; unattended external installs do not sudo the staging write"
+		row.NextStep = "run genv upgrade from an interactive terminal"
+	case unresolved:
+		row.Verdict = VerdictUnknown
+		row.Reason = "system-scope destination could not be resolved"
+		row.NextStep = "use an absolute or home-relative destination"
+	default:
+		row.Verdict = VerdictEligible
+		row.Reason = "worker would attempt this system-scope external package unattended; " + policy.RuntimeNote
+		row.NextStep = "no action from this report; the latest release was not checked"
 	}
 	return row
 }

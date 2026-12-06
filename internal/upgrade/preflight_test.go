@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	externalpkg "github.com/ks1686/genv/internal/external"
 	"github.com/ks1686/genv/internal/genvfile"
 	"github.com/ks1686/genv/internal/output"
 	"github.com/ks1686/genv/internal/resolver"
@@ -144,9 +145,17 @@ func TestBuildPreflight_classifiesTrackedPackagesWithoutCallingManagers(t *testi
 	if direct.Verdict != VerdictEligible || !strings.Contains(direct.Reason, "checked at run time") {
 		t.Fatalf("direct = %+v, want eligible user-scope external with runtime checks", direct)
 	}
+	sysNeeds, sysErr := externalpkg.SystemWriteNeedsElevation("/usr/local/bin/sys")
+	if sysErr != nil {
+		t.Fatal(sysErr)
+	}
+	wantSys := VerdictEligible
+	if sysNeeds {
+		wantSys = VerdictDeferred
+	}
 	sys := preflightRow(t, unknown.Rows, "sys")
-	if sys.Verdict != VerdictUnknown {
-		t.Fatalf("sys = %+v, want unknown until privilege is known", sys)
+	if sys.Verdict != wantSys || strings.Contains(sys.Reason, "probe-sudo") {
+		t.Fatalf("sys = %+v, want %s without a sudo probe", sys, wantSys)
 	}
 	if !slices.Contains(unknown.Warnings, `spec package "untracked" is not in the lock and is not tracked`) {
 		t.Fatalf("warnings = %v, want untracked package", unknown.Warnings)
@@ -170,8 +179,8 @@ func TestBuildPreflight_classifiesTrackedPackagesWithoutCallingManagers(t *testi
 	if preflightRow(t, unavailable.Rows, "git").Verdict != VerdictEligible {
 		t.Fatal("user-owned brew package must stay eligible when privilege is unavailable")
 	}
-	if preflightRow(t, unavailable.Rows, "sys").Verdict != VerdictDeferred {
-		t.Fatalf("unavailable system external = %+v", preflightRow(t, unavailable.Rows, "sys"))
+	if preflightRow(t, unavailable.Rows, "sys").Verdict != wantSys {
+		t.Fatalf("unavailable system external = %+v, want %s", preflightRow(t, unavailable.Rows, "sys"), wantSys)
 	}
 	if unavailable.Refresh[1].Verdict != VerdictDeferred || !strings.Contains(unavailable.Refresh[1].Reason, "still considers") {
 		t.Fatalf("apt refresh = %+v", unavailable.Refresh)
@@ -181,8 +190,8 @@ func TestBuildPreflight_classifiesTrackedPackagesWithoutCallingManagers(t *testi
 	if preflightRow(t, available.Rows, "curl").Verdict != VerdictEligible {
 		t.Fatalf("available curl = %+v", preflightRow(t, available.Rows, "curl"))
 	}
-	if preflightRow(t, available.Rows, "sys").Verdict != VerdictEligible || !strings.Contains(preflightRow(t, available.Rows, "sys").Reason, "checked at run time") {
-		t.Fatalf("available system external = %+v", preflightRow(t, available.Rows, "sys"))
+	if got := preflightRow(t, available.Rows, "sys"); got.Verdict != wantSys || strings.Contains(got.Reason, "probe-sudo") {
+		t.Fatalf("available system external = %+v, want %s; sudo access must not change it", got, wantSys)
 	}
 	assertNoManagerCalls(t, logPath)
 	if calls != 0 {
@@ -232,6 +241,31 @@ func TestBuildPreflight_onlyManagerExcludesBeforePackageOnly(t *testing.T) {
 	row := preflightRow(t, report.Rows, "git")
 	if row.Verdict != VerdictExcluded || row.Reason != "excluded by updates.onlyManagers" {
 		t.Fatalf("git = %+v", row)
+	}
+}
+
+func TestBuildPreflight_systemExternalIgnoresSudoPrivilege(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
+	dest := filepath.Join(dir, "nested", "tool")
+	needs, err := externalpkg.SystemWriteNeedsElevation(dest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !needs {
+		t.Skip("this process can write a mode 0555 directory")
+	}
+	spec := &schema.GenvFile{Packages: []schema.Package{
+		externalRecipe("sys", "", false, schema.ExternalInstall{Type: "direct", Scope: "system", Destination: dest}),
+	}}
+	lock := &genvfile.LockFile{Packages: []genvfile.LockedPackage{{ID: "sys", Manager: "external", PkgName: "sys"}}}
+	report := BuildPreflight(PreflightOptions{Spec: spec, Lock: lock, Privilege: PrivilegeAvailable})
+	row := preflightRow(t, report.Rows, "sys")
+	if row.Verdict != VerdictDeferred || strings.Contains(row.Reason, "probe-sudo") || !strings.Contains(row.Reason, "do not sudo") {
+		t.Fatalf("writable privilege must not make a blocked system write eligible: %+v", row)
 	}
 }
 

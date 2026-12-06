@@ -41,18 +41,19 @@ func CheckExecutionPolicy(input PolicyInput) error {
 // StaticBackground is the unattended decision that can be made without
 // downloading an artifact or contacting a release host.
 //
-// Deferred is set when the worker would refuse the recipe before elevation
-// is considered (an installer script without allowBackgroundExecution).
-// NeedsElevation is set for install.scope system. Unknown is set when no
-// single platform recipe matches the host. Artifact verification and the
-// transport scheme need the downloaded URL, so RuntimeNote names those
-// checks and the caller leaves them for execution time.
+// Deferred is set when the worker would refuse the recipe before any write
+// (an installer script without allowBackgroundExecution). Unknown is set when
+// no single platform recipe matches the host. SystemDestinations are direct
+// or archive writes. An unattended run never sudoes those writes, so the
+// caller checks directory writability instead of a sudo probe. Artifact
+// verification and the transport scheme need the downloaded URL, so
+// RuntimeNote names those checks and the caller leaves them for execution time.
 type StaticBackground struct {
-	Deferred       bool
-	NeedsElevation bool
-	Unknown        bool
-	Reason         string
-	RuntimeNote    string
+	Deferred           bool
+	Unknown            bool
+	SystemDestinations []string
+	Reason             string
+	RuntimeNote        string
 }
 
 // BackgroundPolicy classifies one external recipe for an unattended run.
@@ -73,12 +74,36 @@ func BackgroundPolicy(pkg schema.Package, host Host) StaticBackground {
 		}
 	}
 	note := "artifact verification and transport are checked at run time"
-	if install.Scope == "system" {
+	if install.Scope == "system" && install.Type != "script" {
 		return StaticBackground{
-			NeedsElevation: true,
-			Reason:         "system-scope external install needs elevation",
-			RuntimeNote:    note,
+			SystemDestinations: systemWriteDestinations(install),
+			Reason:             "system-scope external install writes without sudo when unattended",
+			RuntimeNote:        note,
 		}
 	}
 	return StaticBackground{RuntimeNote: note}
+}
+
+func systemWriteDestinations(install schema.ExternalInstall) []string {
+	var dests []string
+	if install.Destination != "" {
+		dests = append(dests, install.Destination)
+	}
+	for _, file := range install.Files {
+		if file.To != "" {
+			dests = append(dests, file.To)
+		}
+	}
+	return dests
+}
+
+// SystemWriteNeedsElevation reports whether an unattended system-scope file
+// write to destination would be refused. The scheduler never sudoes that
+// write. The check only stats directories.
+func SystemWriteNeedsElevation(destination string) (bool, error) {
+	expanded, err := expandDestination(destination)
+	if err != nil {
+		return false, err
+	}
+	return destinationRequiresElevation(expanded), nil
 }
