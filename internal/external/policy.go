@@ -2,6 +2,9 @@ package external
 
 import (
 	"fmt"
+	"net/url"
+	"os"
+	"strings"
 
 	"github.com/ks1686/genv/internal/schema"
 )
@@ -38,6 +41,17 @@ func CheckExecutionPolicy(input PolicyInput) error {
 	return nil
 }
 
+// RejectInstall is the refusal Engine.Install applies before it writes a
+// managed external package: the destination must stay inside the declared
+// scope, then CheckExecutionPolicy. Preflight calls it with the facts that
+// are knowable without a download.
+func RejectInstall(install schema.ExternalInstall, home string, policy PolicyInput) error {
+	if err := validateInstallScope(install, home); err != nil {
+		return err
+	}
+	return CheckExecutionPolicy(policy)
+}
+
 // StaticBackground is the unattended decision that can be made without
 // downloading an artifact or contacting a release host.
 //
@@ -67,21 +81,39 @@ func BackgroundPolicy(pkg schema.Package, host Host) StaticBackground {
 		return StaticBackground{Unknown: true, Reason: err.Error()}
 	}
 	install := platform.Install
-	if install.Type == "script" && !pkg.External.AllowBackgroundExecution {
-		return StaticBackground{
-			Deferred: true,
-			Reason:   "external installer scripts require allowBackgroundExecution for unattended execution",
-		}
-	}
 	note := "artifact verification and transport are checked at run time"
+	out := StaticBackground{RuntimeNote: note}
 	if install.Scope == "system" && install.Type != "script" {
-		return StaticBackground{
-			SystemDestinations: systemWriteDestinations(install),
-			Reason:             "system-scope external install writes without sudo when unattended",
-			RuntimeNote:        note,
-		}
+		out.SystemDestinations = systemWriteDestinations(install)
+		out.Reason = "system-scope external install writes without sudo when unattended"
 	}
-	return StaticBackground{RuntimeNote: note}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return StaticBackground{Unknown: true, Reason: "home directory is unavailable"}
+	}
+	// Empty verify is unverified once Install runs. A non-empty verify list
+	// is only known after the artifact is fetched, so it is not a static refusal.
+	if err := RejectInstall(install, home, PolicyInput{
+		Mode:              ExecutionUnattended,
+		Verified:          len(pkg.External.Verify) > 0,
+		Script:            install.Type == "script",
+		InsecureTransport: literalHTTP(platform.ArtifactURL),
+		BackgroundAllowed: pkg.External.AllowBackgroundExecution,
+	}); err != nil {
+		out.Deferred = true
+		out.Reason = err.Error()
+		return out
+	}
+	return out
+}
+
+func literalHTTP(raw string) bool {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return false
+	}
+	parsed, err := url.Parse(raw)
+	return err == nil && parsed.Scheme == "http"
 }
 
 func systemWriteDestinations(install schema.ExternalInstall) []string {

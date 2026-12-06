@@ -497,6 +497,30 @@ func TestSanitizeUnitName(t *testing.T) {
 
 // filepath.Base made "a/x" and "b/x" both "genv-x", so removing one service
 // deleted the other.
+func TestIsSystemdAvailable_timesOutAStalledSystemctl(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("the systemd probe only runs on linux")
+	}
+	dir := t.TempDir()
+	path := filepath.Join(dir, "systemctl")
+	if err := os.WriteFile(path, []byte("#!/bin/sh\n/bin/sleep 2\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir)
+	orig := systemdProbeTimeout
+	systemdProbeTimeout = 200 * time.Millisecond
+	t.Cleanup(func() { systemdProbeTimeout = orig })
+	start := time.Now()
+	got := IsSystemdAvailable()
+	elapsed := time.Since(start)
+	if got {
+		t.Fatal("a stalled systemctl must not report systemd as available")
+	}
+	if elapsed > time.Second {
+		t.Fatalf("systemd probe took %s; it needs a timeout", elapsed)
+	}
+}
+
 func TestServiceNamesDoNotCollide(t *testing.T) {
 	names := []string{"a/x", "b/x", "a-x", "apps/web", "apps/db", "normal"}
 	for _, n := range names {

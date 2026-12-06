@@ -299,7 +299,7 @@ func TestUpdatesPreflight_invalidSpecAndLock(t *testing.T) {
 	}
 
 	specPath := filepath.Join(dir, "genv.json")
-	if err := os.WriteFile(specPath, []byte(`{"schemaVersion":"6","packages":[{"id":"git"}]}`), 0o644); err != nil {
+	if err := os.WriteFile(specPath, []byte(`{"schemaVersion":"6","packages":[{"id":"git"}],"updates":{"enabled":true,"interval":"1h"}}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	lockPath := filepath.Join(dir, "genv.lock.json")
@@ -499,6 +499,191 @@ func TestUpdatesPreflight_unknownSpecManagerIsUsageError(t *testing.T) {
 	})
 	if jsonCode != exitUsage || !strings.Contains(jsonOut, `"ok":false`) || strings.Contains(jsonOut, "--only-manager") {
 		t.Fatalf("json exit %d\n%s", jsonCode, jsonOut)
+	}
+}
+
+func TestUpdatesPreflight_redactsCredentialIDsAndFilters(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(dir, "xdg"))
+	specPath := filepath.Join(dir, "genv.json")
+	id := "git+https://user:s3cr3tPW@github.com/x/y.git"
+	skip := "tok://abc:hunter2@h/p"
+	only := "gone-token=abc123"
+	spec := fmt.Sprintf(`{"schemaVersion":"6","packages":[{"id":%q,"prefer":"pipx"}],"updates":{"enabled":true,"interval":"1h","only":[%q],"skip":[%q]}}`, id, only, skip)
+	if err := os.WriteFile(specPath, []byte(spec), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	lockPath := filepath.Join(dir, "genv.lock.json")
+	if err := genvfile.WriteLock(lockPath, &genvfile.LockFile{
+		SchemaVersion: "1",
+		Packages:      []genvfile.LockedPackage{{ID: id, Manager: "pipx", PkgName: id}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	withUpdatesSupervisor(t, &fakeUpdatesSupervisor{supported: false})
+	var code int
+	var stdout, stderr string
+	stdout = captureStdout(t, func() {
+		stderr = captureStderr(t, func() {
+			code = run([]string{"updates", "preflight", "--file", specPath, "--lock-file", lockPath})
+		})
+	})
+	combined := stdout + stderr
+	if code != exitOK {
+		t.Fatalf("exit %d\n%s", code, combined)
+	}
+	for _, secret := range []string{"s3cr3tPW", "hunter2", "abc123"} {
+		if strings.Contains(combined, secret) {
+			t.Errorf("secret %q leaked:\n%s", secret, combined)
+		}
+	}
+	if !strings.Contains(combined, "[REDACTED]") {
+		t.Fatalf("expected redaction marker:\n%s", combined)
+	}
+	var jsonCode int
+	jsonOut := captureStdout(t, func() {
+		jsonCode = run([]string{"updates", "preflight", "--json", "--file", specPath, "--lock-file", lockPath})
+	})
+	if jsonCode != exitOK {
+		t.Fatalf("json exit %d\n%s", jsonCode, jsonOut)
+	}
+	for _, secret := range []string{"s3cr3tPW", "hunter2", "abc123"} {
+		if strings.Contains(jsonOut, secret) {
+			t.Errorf("json leaked %q:\n%s", secret, jsonOut)
+		}
+	}
+}
+
+func TestUpdatesPreflight_refusesWhenWorkerConfigInvalid(t *testing.T) {
+	cases := []struct {
+		name string
+		spec string
+		want string
+	}{
+		{name: "missing block", spec: `{"schemaVersion":"6","packages":[{"id":"git"}]}`, want: "updates block is missing"},
+		{name: "disabled", spec: `{"schemaVersion":"6","packages":[{"id":"git"}],"updates":{"enabled":false,"interval":"bogus","autoApply":true}}`, want: "updates.enabled is false"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			t.Setenv("HOME", dir)
+			t.Setenv("XDG_CONFIG_HOME", filepath.Join(dir, "xdg"))
+			specPath := filepath.Join(dir, "genv.json")
+			if err := os.WriteFile(specPath, []byte(tc.spec), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			lockPath := filepath.Join(dir, "genv.lock.json")
+			writeLock(t, lockPath, []genvfile.LockedPackage{{ID: "git", Manager: "brew", PkgName: "git"}})
+			withUpdatesSupervisor(t, &fakeUpdatesSupervisor{supported: false})
+			var code int
+			var stdout, stderr string
+			stdout = captureStdout(t, func() {
+				stderr = captureStderr(t, func() {
+					code = run([]string{"updates", "preflight", "--file", specPath, "--lock-file", lockPath})
+				})
+			})
+			if code != exitValidation {
+				t.Fatalf("exit %d, want validation\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
+			}
+			if !strings.Contains(stderr, tc.want) {
+				t.Fatalf("stderr missing %q:\n%s", tc.want, stderr)
+			}
+			if strings.Contains(stdout, "worker would attempt") {
+				t.Fatalf("classified packages the worker would refuse:\n%s", stdout)
+			}
+		})
+	}
+}
+
+func TestUpdatesPreflight_portableSpecsDoNotExecManagers(t *testing.T) {
+	for _, version := range []string{"8", "9", "10"} {
+		t.Run("schema "+version, func(t *testing.T) {
+			dir := t.TempDir()
+			t.Setenv("HOME", filepath.Join(dir, "home"))
+			t.Setenv("XDG_CONFIG_HOME", filepath.Join(dir, "xdg"))
+			bin := filepath.Join(dir, "bin")
+			if err := os.MkdirAll(bin, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			logPath := filepath.Join(dir, "calls.log")
+			if err := os.WriteFile(logPath, nil, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			logSh := strings.ReplaceAll(logPath, "\\", "/")
+			for _, name := range []string{"python3", "kubectl", "brew", "apt-get"} {
+				path := filepath.Join(bin, name)
+				body := "#!/bin/sh\necho \"$0 $*\" >> '" + logSh + "'\nexit 0\n"
+				if runtime.GOOS == "windows" {
+					path += ".cmd"
+					body = "@echo off\r\necho %0 %*>>\"" + logPath + "\"\r\n"
+				}
+				if err := os.WriteFile(path, []byte(body), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			t.Setenv("PATH", bin)
+			specPath := filepath.Join(dir, "genv.json")
+			spec := fmt.Sprintf(`{"schemaVersion":%q,"updates":{"enabled":true,"interval":"1h"},"targets":{"ubuntu":{"packages":[{"id":"tool","prefer":"pip-user"}]}}}`, version)
+			if err := os.WriteFile(specPath, []byte(spec), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			lockPath := filepath.Join(dir, "genv.lock.json")
+			if err := genvfile.WriteLock(lockPath, &genvfile.LockFile{
+				SchemaVersion: version,
+				Target:        "ubuntu",
+				GOOS:          runtime.GOOS,
+				Packages:      []genvfile.LockedPackage{{ID: "tool", Manager: "pip-user", PkgName: "tool"}},
+			}); err != nil {
+				t.Fatal(err)
+			}
+			withUpdatesSupervisor(t, &fakeUpdatesSupervisor{supported: false})
+			var code int
+			out := captureStdout(t, func() {
+				code = run([]string{"updates", "preflight", "--file", specPath, "--lock-file", lockPath, "--target", "ubuntu"})
+			})
+			if code != exitOK {
+				t.Fatalf("exit %d\n%s", code, out)
+			}
+			logged, err := os.ReadFile(logPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.TrimSpace(string(logged)) != "" {
+				t.Fatalf("schema %s preflight executed a manager or probe:\n%s", version, logged)
+			}
+			if !strings.Contains(out, "tool") || !strings.Contains(out, "unknown:") {
+				t.Fatalf("pip-user with an unprobed toolchain should be unknown:\n%s", out)
+			}
+		})
+	}
+}
+
+func TestUpdatesPreflight_printsConfigDriftWarningOnce(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(dir, "xdg"))
+	specPath := filepath.Join(dir, "genv.json")
+	spec := `{"schemaVersion":"6","packages":[{"id":"git"}],"updates":{"enabled":true,"interval":"1h","skip":["no-such-pkg"]}}`
+	if err := os.WriteFile(specPath, []byte(spec), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	lockPath := filepath.Join(dir, "genv.lock.json")
+	writeLock(t, lockPath, []genvfile.LockedPackage{{ID: "git", Manager: "brew", PkgName: "git"}})
+	withUpdatesSupervisor(t, &fakeUpdatesSupervisor{supported: false})
+	var code int
+	var stdout, stderr string
+	stdout = captureStdout(t, func() {
+		stderr = captureStderr(t, func() {
+			code = run([]string{"updates", "preflight", "--file", specPath, "--lock-file", lockPath})
+		})
+	})
+	if code != exitOK {
+		t.Fatalf("exit %d\n%s\n%s", code, stdout, stderr)
+	}
+	needle := "matched no tracked packages"
+	if strings.Count(stdout+stderr, needle) != 1 {
+		t.Fatalf("warning count = %d, want 1\nstdout:\n%s\nstderr:\n%s", strings.Count(stdout+stderr, needle), stdout, stderr)
 	}
 }
 

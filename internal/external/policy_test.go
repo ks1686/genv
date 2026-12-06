@@ -31,6 +31,11 @@ func TestExecutionPolicy(t *testing.T) {
 	}
 }
 
+func verified(pkg schema.Package) schema.Package {
+	pkg.External.Verify = []schema.ExternalVerification{{Type: "sha256", Value: "abc"}}
+	return pkg
+}
+
 func TestBackgroundPolicy(t *testing.T) {
 	host := Host{OS: "linux", Arch: "amd64"}
 	base := func(install schema.ExternalInstall, allow bool) schema.Package {
@@ -45,15 +50,15 @@ func TestBackgroundPolicy(t *testing.T) {
 	if !got.Deferred || len(got.SystemDestinations) != 0 || got.Unknown {
 		t.Fatalf("script without consent = %+v", got)
 	}
-	opted := BackgroundPolicy(base(schema.ExternalInstall{Type: "script", Scope: "user"}, true), host)
+	opted := BackgroundPolicy(verified(base(schema.ExternalInstall{Type: "script", Scope: "user"}, true)), host)
 	if opted.Deferred || len(opted.SystemDestinations) != 0 || opted.Unknown || opted.RuntimeNote == "" {
 		t.Fatalf("opted-in user script = %+v", opted)
 	}
-	direct := BackgroundPolicy(base(schema.ExternalInstall{Type: "direct", Scope: "user", Destination: "~/bin/tool"}, false), host)
+	direct := BackgroundPolicy(verified(base(schema.ExternalInstall{Type: "direct", Scope: "user", Destination: "~/bin/tool"}, false)), host)
 	if direct.Deferred || len(direct.SystemDestinations) != 0 || direct.Unknown || direct.RuntimeNote == "" {
 		t.Fatalf("user-scope direct = %+v", direct)
 	}
-	system := BackgroundPolicy(base(schema.ExternalInstall{Type: "direct", Scope: "system", Destination: "/usr/local/bin/tool"}, false), host)
+	system := BackgroundPolicy(verified(base(schema.ExternalInstall{Type: "direct", Scope: "system", Destination: "/usr/local/bin/tool"}, false)), host)
 	if len(system.SystemDestinations) != 1 || system.SystemDestinations[0] != "/usr/local/bin/tool" || system.Deferred || system.Unknown {
 		t.Fatalf("system-scope direct = %+v", system)
 	}

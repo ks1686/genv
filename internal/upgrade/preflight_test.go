@@ -114,6 +114,14 @@ func TestBuildPreflight_classifiesTrackedPackagesWithoutCallingManagers(t *testi
 	}}
 	filters := output.UpgradeFilters{Skip: []string{"ripgrep"}, HooksSkipped: true}
 
+	for i := range spec.Packages {
+		if spec.Packages[i].External == nil {
+			continue
+		}
+		if spec.Packages[i].ID == "direct" || spec.Packages[i].ID == "sys" || spec.Packages[i].ID == "installer" {
+			spec.Packages[i].External.Verify = []schema.ExternalVerification{{Type: "sha256", Value: "abc"}}
+		}
+	}
 	unknown := BuildPreflight(PreflightOptions{Spec: spec, Lock: lock, Filters: filters, Privilege: PrivilegeUnknown})
 	if calls != 0 {
 		t.Fatalf("PrivilegeProbe calls = %d, want 0", calls)
@@ -261,9 +269,9 @@ func TestBuildPreflight_systemExternalIgnoresSudoPrivilege(t *testing.T) {
 	if !needs {
 		t.Skip("this process can write a mode 0555 directory")
 	}
-	spec := &schema.GenvFile{Packages: []schema.Package{
-		externalRecipe("sys", "", false, schema.ExternalInstall{Type: "direct", Scope: "system", Destination: dest}),
-	}}
+	sysPkg := externalRecipe("sys", "", false, schema.ExternalInstall{Type: "direct", Scope: "system", Destination: dest})
+	sysPkg.External.Verify = []schema.ExternalVerification{{Type: "sha256", Value: "abc"}}
+	spec := &schema.GenvFile{Packages: []schema.Package{sysPkg}}
 	lock := &genvfile.LockFile{Packages: []genvfile.LockedPackage{{ID: "sys", Manager: "external", PkgName: "sys"}}}
 	report := BuildPreflight(PreflightOptions{Spec: spec, Lock: lock, Privilege: PrivilegeAvailable})
 	row := preflightRow(t, report.Rows, "sys")
@@ -272,10 +280,52 @@ func TestBuildPreflight_systemExternalIgnoresSudoPrivilege(t *testing.T) {
 	}
 }
 
-func TestBuildPreflight_externalVersionConstraintStaysUnknown(t *testing.T) {
-	spec := &schema.GenvFile{Packages: []schema.Package{
-		externalRecipe("direct", "1.2.3", false, schema.ExternalInstall{Type: "direct", Scope: "user", Destination: "~/bin/direct"}),
+func TestBuildPreflight_defersStaticUnattendedExternalRefusals(t *testing.T) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	outside := filepath.Join(t.TempDir(), "tool")
+	rel, err := filepath.Rel(home, outside)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		t.Skip("temp dir is inside the home directory")
+	}
+	unverified := externalRecipe("unverified", "", true, schema.ExternalInstall{Type: "direct", Scope: "user", Destination: "~/bin/unverified"})
+	outsidePkg := externalRecipe("outside", "", false, schema.ExternalInstall{Type: "direct", Scope: "user", Destination: outside})
+	outsidePkg.External.Verify = []schema.ExternalVerification{{Type: "sha256", Value: "abc"}}
+	httpPkg := externalRecipe("httpurl", "", false, schema.ExternalInstall{Type: "direct", Scope: "user", Destination: "~/bin/httpurl"})
+	httpPkg.External.Verify = []schema.ExternalVerification{{Type: "sha256", Value: "abc"}}
+	httpPkg.External.Platforms[0].ArtifactURL = "http://example.com/tool"
+	spec := &schema.GenvFile{Packages: []schema.Package{unverified, outsidePkg, httpPkg}}
+	lock := &genvfile.LockFile{Packages: []genvfile.LockedPackage{
+		{ID: "unverified", Manager: "external", PkgName: "unverified"},
+		{ID: "outside", Manager: "external", PkgName: "outside"},
+		{ID: "httpurl", Manager: "external", PkgName: "httpurl"},
 	}}
+	report := BuildPreflight(PreflightOptions{Spec: spec, Lock: lock, Privilege: PrivilegeAvailable})
+	checks := []struct {
+		id   string
+		want string
+	}{
+		{id: "unverified", want: "interactive acknowledgement"},
+		{id: "outside", want: "outside home"},
+		{id: "httpurl", want: "insecure HTTP"},
+	}
+	for _, check := range checks {
+		row := preflightRow(t, report.Rows, check.id)
+		if row.Verdict != VerdictDeferred || !strings.Contains(row.Reason, check.want) {
+			t.Fatalf("%s = %+v, want deferred %q", check.id, row, check.want)
+		}
+	}
+}
+
+func TestBuildPreflight_externalVersionConstraintStaysUnknown(t *testing.T) {
+	direct := externalRecipe("direct", "1.2.3", false, schema.ExternalInstall{Type: "direct", Scope: "user", Destination: "~/bin/direct"})
+	direct.External.Verify = []schema.ExternalVerification{{Type: "sha256", Value: "abc"}}
+	spec := &schema.GenvFile{Packages: []schema.Package{direct}}
 	lock := &genvfile.LockFile{Packages: []genvfile.LockedPackage{{ID: "direct", Manager: "external", PkgName: "direct"}}}
 	report := BuildPreflight(PreflightOptions{Spec: spec, Lock: lock, Privilege: PrivilegeAvailable})
 	row := preflightRow(t, report.Rows, "direct")

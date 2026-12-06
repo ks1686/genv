@@ -9,8 +9,10 @@ import (
 	"os/user"
 	"runtime"
 	"strings"
+	"time"
 
 	"github.com/ks1686/genv/internal/genvfile"
+	"github.com/ks1686/genv/internal/lockgate"
 	"github.com/ks1686/genv/internal/output"
 	"github.com/ks1686/genv/internal/resolver"
 	"github.com/ks1686/genv/internal/schema"
@@ -64,6 +66,9 @@ func updatesPreflightCmd(args []string) int {
 	if f.Updates == nil {
 		f.Updates = updatesCfg
 	}
+	if _, _, cfgErr := parseEnabledUpdatesConfig(f); cfgErr != nil {
+		return updatesPreflightConfigError(*jsonOut, cfgErr)
+	}
 
 	var lf *genvfile.LockFile
 	if _, statErr := os.Stat(lockPath); statErr != nil {
@@ -77,10 +82,14 @@ func updatesPreflightCmd(args []string) int {
 		}
 	}
 	if lf != nil && schema.IsPortableVersion(f.SchemaVersion) {
-		// Same refusal as __run-once. forceNew is false, so this does not
-		// back up or replace the lock.
-		if _, code := applyLockGate("updates preflight", lockPath, lf, activeTarget, resolver.Detect(), true, false, true, ""); code != exitOK {
-			return code
+		// Same foreign-lock refusal as __run-once, without Detect().
+		// Detect runs every adapter's Available, including toolchain probes.
+		// forceNew stays false, so the lock is not backed up or replaced.
+		decision := lockgate.CheckStrict(lf, activeTarget, runtime.GOOS, nil)
+		if decision.Foreign {
+			fprintf(os.Stderr, "genv updates preflight: foreign lock refused: %s\n", decision.Reason)
+			fprintf(os.Stderr, "Back up or remove %s and rerun.\n", lockPath)
+			return exitLogic
 		}
 	}
 
@@ -124,19 +133,31 @@ func updatesPreflightCmd(args []string) int {
 			Data:    result,
 		})
 	}
-	for _, warning := range result.Warnings {
-		fprintf(os.Stderr, "genv updates preflight: %s\n", warning)
-	}
-	for _, errText := range result.Errors {
-		fprintf(os.Stderr, "genv updates preflight: %s\n", errText)
-	}
 	printPreflightHuman(os.Stdout, result)
 	return exitOK
 }
 
+func updatesPreflightConfigError(jsonOut bool, err error) int {
+	msg := redactPreflight(err.Error())
+	if jsonOut {
+		if werr := output.Write(os.Stdout, output.Envelope{
+			Version: output.SchemaVersion,
+			Command: "updates preflight",
+			OK:      false,
+			Errors:  []string{msg},
+		}); werr != nil {
+			return exitIO
+		}
+		return exitValidation
+	}
+	fprintf(os.Stderr, "genv updates preflight: %s\n", msg)
+	fprintf(os.Stderr, "genv updates preflight: the scheduled worker would not run\n")
+	return exitValidation
+}
+
 func updatesPreflightReadSpecError(file string, jsonOut bool, err error) int {
 	if jsonOut {
-		return writeJSON(os.Stdout, output.Envelope{Version: output.SchemaVersion, Command: "updates preflight", OK: false, Errors: []string{err.Error()}})
+		return writeJSON(os.Stdout, output.Envelope{Version: output.SchemaVersion, Command: "updates preflight", OK: false, Errors: []string{redactPreflight(err.Error())}})
 	}
 	if errors.Is(err, genvfile.ErrNotFound) {
 		fprintf(os.Stderr, "genv updates preflight: %s not found: run 'genv init' to create one\n", file)
@@ -151,10 +172,10 @@ func updatesPreflightReadSpecError(file string, jsonOut bool, err error) int {
 
 func updatesPreflightReadLockError(jsonOut bool, err error) int {
 	if jsonOut {
-		_ = writeJSON(os.Stdout, output.Envelope{Version: output.SchemaVersion, Command: "updates preflight", OK: false, Errors: []string{err.Error()}})
+		_ = writeJSON(os.Stdout, output.Envelope{Version: output.SchemaVersion, Command: "updates preflight", OK: false, Errors: []string{redactPreflight(err.Error())}})
 		return exitIO
 	}
-	fprintf(os.Stderr, "genv updates preflight: reading lock: %v\n", err)
+	fprintf(os.Stderr, "genv updates preflight: reading lock: %s\n", redactPreflight(err.Error()))
 	return exitIO
 }
 
@@ -232,7 +253,9 @@ func collectPreflightHeader(specPath, lockPath, target string, f *schema.GenvFil
 			header.note = "autoApply is enabled; eligible rows are what the worker would attempt; this report did not check for updates and did not apply any"
 		}
 	}
-	status, err := newUpdatesSupervisor().Status(context.Background(), updatesServiceName)
+	statusCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	status, err := newUpdatesSupervisor().Status(statusCtx, updatesServiceName)
 	if err != nil {
 		header.statusErr = err.Error()
 	} else {
@@ -284,22 +307,15 @@ func preflightResult(header preflightHeader, filters output.UpgradeFilters, repo
 		case upgrade.VerdictUnknown:
 			summary.Unknown++
 		}
-		out := output.PreflightRowOut{
-			ID:       row.ID,
-			Manager:  row.Manager,
+		rows = append(rows, output.PreflightRowOut{
+			ID:       redactPreflight(row.ID),
+			Manager:  redactPreflight(row.Manager),
 			Scope:    row.Scope,
 			Verdict:  string(row.Verdict),
 			Update:   row.Update,
 			Reason:   redactPreflight(row.Reason),
 			NextStep: redactPreflight(row.NextStep),
-		}
-		if out.Update == "" {
-			out.Update = upgrade.UpdateNotChecked
-		}
-		if out.Scope == "" {
-			out.Scope = upgrade.ScopeTracked
-		}
-		rows = append(rows, out)
+		})
 	}
 	refresh := make([]output.PreflightRefresh, 0, len(report.Refresh))
 	for _, note := range report.Refresh {
@@ -322,8 +338,8 @@ func preflightResult(header preflightHeader, filters output.UpgradeFilters, repo
 		target = "unset"
 	}
 	return output.PreflightResult{
-		SpecPath: header.specPath,
-		LockPath: header.lockPath,
+		SpecPath: redactPreflight(header.specPath),
+		LockPath: redactPreflight(header.lockPath),
 		Target:   target,
 		Identity: output.PreflightIdentity{
 			User:       redactPreflight(header.userName),
@@ -339,7 +355,7 @@ func preflightResult(header preflightHeader, filters output.UpgradeFilters, repo
 			Notify:     header.notify,
 			Detail:     redactPreflight(header.detail),
 		},
-		Filters:   filters,
+		Filters:   redactPreflightFilters(filters),
 		Privilege: string(header.privilege),
 		Scope:     upgrade.ScopeTracked,
 		ScopeNote: upgrade.ScopeNote,
@@ -351,6 +367,28 @@ func preflightResult(header preflightHeader, filters output.UpgradeFilters, repo
 		Warnings:  warnings,
 		Errors:    errs,
 	}
+}
+
+func redactPreflightFilters(in output.UpgradeFilters) output.UpgradeFilters {
+	return output.UpgradeFilters{
+		Only:         redactPreflightList(in.Only),
+		Skip:         redactPreflightList(in.Skip),
+		OnlyManager:  redactPreflightList(in.OnlyManager),
+		SkipManager:  redactPreflightList(in.SkipManager),
+		HooksSkipped: in.HooksSkipped,
+		All:          in.All,
+	}
+}
+
+func redactPreflightList(values []string) []string {
+	if values == nil {
+		return nil
+	}
+	out := make([]string, len(values))
+	for i, value := range values {
+		out[i] = redactPreflight(value)
+	}
+	return out
 }
 
 func preflightFilterError(text string) string {

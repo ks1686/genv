@@ -2,6 +2,7 @@ package upgrade
 
 import (
 	"fmt"
+	"os/exec"
 	"strings"
 
 	"github.com/ks1686/genv/internal/adapter"
@@ -167,7 +168,27 @@ func classifyKept(lp genvfile.LockedPackage, pkg schema.Package, priv PrivilegeS
 
 func classifyNative(row PreflightRow, lp genvfile.LockedPackage, priv PrivilegeState) PreflightRow {
 	mgr := adapter.ByName(lp.Manager)
-	if mgr == nil || !mgr.Available() {
+	if mgr == nil {
+		row.Verdict = VerdictDeferred
+		row.Reason = "manager not installed"
+		row.NextStep = "install the package manager before the worker can consider this package"
+		return row
+	}
+	// pip-user and krew prove usability by running the toolchain. Preflight
+	// only looks up the binary and leaves the probe for a real run.
+	if bin, probe := availabilityProbeBinary(mgr.Name()); probe {
+		if _, err := exec.LookPath(bin); err != nil {
+			row.Verdict = VerdictDeferred
+			row.Reason = "manager not installed"
+			row.NextStep = "install the package manager before the worker can consider this package"
+			return row
+		}
+		row.Verdict = VerdictUnknown
+		row.Reason = "manager usability is not probed by preflight"
+		row.NextStep = "confirm the toolchain works, then re-run preflight"
+		return row
+	}
+	if !mgr.Available() {
 		row.Verdict = VerdictDeferred
 		row.Reason = "manager not installed"
 		row.NextStep = "install the package manager before the worker can consider this package"
@@ -188,7 +209,7 @@ func classifyExternal(row PreflightRow, pkg schema.Package) PreflightRow {
 	case policy.Deferred:
 		row.Verdict = VerdictDeferred
 		row.Reason = policy.Reason
-		row.NextStep = "set allowBackgroundExecution on the recipe if unattended script execution is acceptable"
+		row.NextStep = nextStepForExternalRefusal(policy.Reason)
 		return row
 	case policy.Unknown:
 		row.Verdict = VerdictUnknown
@@ -281,6 +302,9 @@ func refreshNotes(packages []genvfile.LockedPackage, priv PrivilegeState) []Refr
 		if !ok {
 			continue
 		}
+		if _, probe := availabilityProbeBinary(mgr.Name()); probe {
+			continue
+		}
 		if !mgr.Available() {
 			notes = append(notes, RefreshNote{
 				Manager: lp.Manager,
@@ -314,6 +338,32 @@ func refreshNotes(packages []genvfile.LockedPackage, priv PrivilegeState) []Refr
 		notes = append(notes, note)
 	}
 	return notes
+}
+
+func availabilityProbeBinary(manager string) (string, bool) {
+	switch manager {
+	case "pip-user":
+		return "python3", true
+	case "krew":
+		return "kubectl", true
+	default:
+		return "", false
+	}
+}
+
+func nextStepForExternalRefusal(reason string) string {
+	switch {
+	case strings.Contains(reason, "allowBackgroundExecution"):
+		return "set allowBackgroundExecution on the recipe if unattended script execution is acceptable"
+	case strings.Contains(reason, "interactive acknowledgement"):
+		return "add a verify entry, or run genv upgrade from an interactive terminal"
+	case strings.Contains(reason, "insecure HTTP"):
+		return "use an https artifact URL"
+	case strings.Contains(reason, "outside home"):
+		return "move the destination under the home directory, or declare scope system"
+	default:
+		return "run genv upgrade from an interactive terminal"
+	}
 }
 
 func newPreflightRow(lp genvfile.LockedPackage) PreflightRow {
