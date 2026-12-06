@@ -464,11 +464,11 @@ run_matrix() {
 	# tracked-only header so the command path ran.
 	assert_contains "updates check tracked-only header" "$out" "genv-tracked"
 
+	# This spec has no updates block, so the worker would not run.
 	run updates preflight --file "$SPEC" --lock-file "$LOCK" --target arch
-	assert_ok "updates preflight" "$code" "$out$err"
-	assert_contains "updates preflight tracked scope" "$out" "tracked"
-	assert_contains "updates preflight does not check updates" "$out" "not checked"
-	assert_not_contains "updates preflight does not claim an upgrade" "$out" "upgraded"
+	assert_eq "updates preflight refuses a spec the worker would refuse" "$code" "3" "$err"
+	assert_contains "updates preflight names the worker reason" "$err" "updates block is missing"
+	assert_contains "updates preflight says the worker would not run" "$err" "would not run"
 
 	run updates status
 	if [[ "$code" -eq 0 || "$code" -eq 4 ]]; then
