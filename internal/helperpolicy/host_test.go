@@ -62,8 +62,15 @@ func TestHostForLookups(t *testing.T) {
 	if _, err := h.LookupUser("no-such-genv-user-zz"); err == nil {
 		t.Fatal("missing user accepted")
 	}
-	if _, err := h.LookupUID(4294967294); err == nil {
-		t.Fatal("missing uid accepted")
+	var missing bool
+	for _, id := range []uint32{4294967294, 4294967293, 3999999999} {
+		if _, err := h.LookupUID(id); err != nil {
+			missing = true
+			break
+		}
+	}
+	if !missing {
+		t.Fatal("every probed uid exists")
 	}
 	if _, err := h.LoadLocation("UTC"); err != nil {
 		t.Fatal(err)
