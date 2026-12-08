@@ -50,8 +50,16 @@ Validate genv.json and genv-managed agent executables.
 .B upgrade [flags]
 Upgrade outdated tracked packages. --all upgrades every unconstrained package.
 .TP
-.B updates <check|start|stop|status>
+.B updates <check|preflight|start|stop|status>
 Managed updates checker.
+.B preflight
+shows the effective unattended policy for tracked packages. It does not refresh
+indexes, prompt, write the spec or lock, or check whether an update exists.
+.B \-\-probe\-sudo
+runs the scheduler's
+.B sudo \-n true
+probe and never prompts. OS and firmware maintenance stay out of scope.
+A registered check-only timer does not upgrade anything.
 .TP
 .B migrate [flags]
 Convert v1–v7 host-scoped specs to schema v8 targets. Refuses v9 and v10.

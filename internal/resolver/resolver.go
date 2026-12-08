@@ -481,7 +481,7 @@ func ExecuteUpgrade(ctx context.Context, plan []UpgradeAction, stdin io.Reader, 
 					if len(a.LPs) > 0 {
 						id = a.LPs[0].ID
 					}
-					out.Skipped = append(out.Skipped, SkippedPackage{ID: id, Manager: "external", Reason: unattendedElevationReason})
+					out.Skipped = append(out.Skipped, SkippedPackage{ID: id, Manager: "external", Reason: UnattendedElevationReason})
 					continue
 				}
 				wrappedErr := fmt.Errorf("upgrade %q: %w", ids, err)
@@ -1056,7 +1056,7 @@ func ExecuteApply(ctx context.Context, result ReconcileResult, stdin io.Reader, 
 		if executionOptions.Unattended {
 			argv = withNoninteractiveSudo(argv)
 			if skipUnattendedElevation(true, argv) {
-				out.Errors = append(out.Errors, fmt.Errorf("install %q (via %s): %s", a.Pkg.ID, a.Manager, unattendedElevationReason))
+				out.Errors = append(out.Errors, fmt.Errorf("install %q (via %s): %s", a.Pkg.ID, a.Manager, UnattendedElevationReason))
 				continue
 			}
 		}

@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/ks1686/genv/internal/genvfile"
 	"github.com/ks1686/genv/internal/resolver"
@@ -219,6 +220,10 @@ func SpecToLock(spec map[string]schema.Service, sourceRoot string) []genvfile.Lo
 	return lock
 }
 
+// systemdProbeTimeout bounds the read-only systemctl probe so a stalled
+// supervisor cannot hang preflight. Tests shorten it.
+var systemdProbeTimeout = 5 * time.Second
+
 // IsSystemdAvailable reports whether systemctl is available on the path.
 func IsSystemdAvailable() bool {
 	if runtime.GOOS != "linux" {
@@ -227,8 +232,11 @@ func IsSystemdAvailable() bool {
 	if _, err := exec.LookPath("systemctl"); err != nil {
 		return false
 	}
-	// Ensure systemd is actually running for the user
-	return exec.Command("systemctl", "--user", "show-environment").Run() == nil
+	// Ensure systemd is actually running for the user. Bound the call so a
+	// hung systemctl cannot stall a read-only preflight.
+	ctx, cancel := context.WithTimeout(context.Background(), systemdProbeTimeout)
+	defer cancel()
+	return exec.CommandContext(ctx, "systemctl", "--user", "show-environment").Run() == nil
 }
 
 // IsLaunchdAvailable reports whether launchctl is available on the path.

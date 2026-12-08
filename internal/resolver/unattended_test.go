@@ -13,6 +13,28 @@ import (
 	"github.com/ks1686/genv/internal/genvfile"
 )
 
+func TestRequiresElevationUnattended_usesSchedulerSwitch(t *testing.T) {
+	if !RequiresElevationUnattended([]string{"sudo", "apt-get", "update"}) {
+		t.Fatal("sudo apt-get update needs elevation")
+	}
+	if RequiresElevationUnattended([]string{"brew", "upgrade", "git"}) {
+		t.Fatal("brew upgrade does not need elevation")
+	}
+	if RequiresElevationUnattended([]string{"winget", "source", "update"}) {
+		t.Fatal("winget source update does not need elevation")
+	}
+	if !RequiresElevationUnattended([]string{"winget", "upgrade", "--id", "Git.Git"}) {
+		t.Fatal("winget upgrade needs elevation")
+	}
+	if !RequiresElevationUnattended([]string{"choco", "upgrade", "-y", "git"}) {
+		t.Fatal("choco upgrade needs elevation")
+	}
+	if ElevationIdentity() == "" {
+		t.Fatal("elevation identity is empty")
+	}
+	_ = ProcessElevated()
+}
+
 func TestWithNoninteractiveSudo(t *testing.T) {
 	tests := []struct {
 		name string

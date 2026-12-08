@@ -2747,7 +2747,7 @@ func TestUpdates_UsageErrors_are_actionable(t *testing.T) {
 		args []string
 		want string
 	}{
-		{name: "missing subcommand", args: []string{"updates"}, want: "usage: genv updates <check|start|stop|status>"},
+		{name: "missing subcommand", args: []string{"updates"}, want: "usage: genv updates <check|preflight|start|stop|status>"},
 		{name: "unknown subcommand", args: []string{"updates", "frobnicate"}, want: "unknown subcommand"},
 		{name: "bad flag", args: []string{"updates", "check", "--definitely-bad"}, want: "flag provided but not defined"},
 	}
@@ -2780,7 +2780,7 @@ func TestUpdates_Help_returns_ok(t *testing.T) {
 			if code != exitOK {
 				t.Fatalf("run(%v): expected exitOK (%d), got %d", args, exitOK, code)
 			}
-			if !strings.Contains(errOut, "usage: genv updates <check|start|stop|status>") {
+			if !strings.Contains(errOut, "usage: genv updates <check|preflight|start|stop|status>") {
 				t.Fatalf("stderr = %q, want updates usage", errOut)
 			}
 			if strings.Contains(errOut, "unknown subcommand") {

@@ -99,7 +99,7 @@ func (e Engine) Install(ctx context.Context, pkg schema.Package) (Installed, err
 	}
 	verified := verification != "unverified"
 	artifactURL, _ := url.Parse(asset.URL)
-	if err := CheckExecutionPolicy(PolicyInput{
+	if err := RejectInstall(install, home, PolicyInput{
 		Verified: verified, Script: install.Type == "script", InsecureTransport: artifactURL != nil && artifactURL.Scheme == "http",
 		BackgroundAllowed: recipe.AllowBackgroundExecution, Mode: e.Mode,
 	}); err != nil {

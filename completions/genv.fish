@@ -187,10 +187,10 @@ complete -c genv -n '__fish_genv_using_command upgrade' -l host -d 'Host name fo
 complete -c genv -n '__fish_genv_using_command upgrade' -l target -d 'Portable target id for current schemaVersion specs' -x
 
 # updates
-complete -c genv -n '__fish_genv_at_subcommand updates check start stop status' -f -a check -d 'Plan available updates for genv-tracked packages only'
-complete -c genv -n '__fish_genv_at_subcommand updates check start stop status' -f -a start -d 'Register the managed background updates checker'
-complete -c genv -n '__fish_genv_at_subcommand updates check start stop status' -f -a stop -d 'Stop and unregister the managed background updates checker'
-complete -c genv -n '__fish_genv_at_subcommand updates check start stop status' -f -a status -d 'Show managed background updates checker status'
+complete -c genv -n '__fish_genv_at_subcommand updates check preflight start stop status' -f -a check -d 'Plan available updates for genv-tracked packages only'
+complete -c genv -n '__fish_genv_at_subcommand updates check preflight start stop status' -f -a start -d 'Register the managed background updates checker'
+complete -c genv -n '__fish_genv_at_subcommand updates check preflight start stop status' -f -a stop -d 'Stop and unregister the managed background updates checker'
+complete -c genv -n '__fish_genv_at_subcommand updates check preflight start stop status' -f -a status -d 'Show managed background updates checker status'
 complete -c genv -n '__fish_genv_seen_sub updates check' -l lock-file -d 'Path to genv lock file' -r
 complete -c genv -n '__fish_genv_seen_sub updates check' -l json -d 'Emit machine-readable JSON to stdout'
 complete -c genv -n '__fish_genv_seen_sub updates check' -l only -d 'Package IDs or names to check' -x
@@ -199,6 +199,12 @@ complete -c genv -n '__fish_genv_seen_sub updates check' -l only-manager -d 'Man
 complete -c genv -n '__fish_genv_seen_sub updates check' -l skip-manager -d 'Managers to skip' -x
 complete -c genv -n '__fish_genv_seen_sub updates check' -l host -d 'Host name for host-specific records' -x
 complete -c genv -n '__fish_genv_seen_sub updates check' -l target -d 'Portable target id for current schemaVersion specs' -x
+complete -c genv -n '__fish_genv_at_subcommand updates check preflight start stop status' -f -a preflight -d 'Show the effective unattended policy without changing anything'
+complete -c genv -n '__fish_genv_seen_sub updates preflight' -l lock-file -d 'Path to genv lock file' -r
+complete -c genv -n '__fish_genv_seen_sub updates preflight' -l json -d 'Emit machine-readable JSON to stdout'
+complete -c genv -n '__fish_genv_seen_sub updates preflight' -l host -d 'Host name for host-specific records' -x
+complete -c genv -n '__fish_genv_seen_sub updates preflight' -l target -d 'Portable target id for current schemaVersion specs' -x
+complete -c genv -n '__fish_genv_seen_sub updates preflight' -l probe-sudo -d 'Run the scheduler sudo -n true probe; never prompts'
 complete -c genv -n '__fish_genv_seen_sub updates start' -l lock-file -d 'Path to genv lock file' -r
 complete -c genv -n '__fish_genv_seen_sub updates start' -l host -d 'Host name for host-specific records' -x
 complete -c genv -n '__fish_genv_seen_sub updates start' -l target -d 'Portable target id for current schemaVersion specs' -x

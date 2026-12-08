@@ -274,7 +274,7 @@ Managed links are compared by resolved path, so a relative link pointing at the 
 | `explain` | Where one resource comes from and whether a mutation command may change it (`genv explain package jq --target macos`) |
 | `validate` | Validate spec + every registered module + genv-managed agent executables |
 | `upgrade` | Upgrade tracked packages plus OS vendor updates (`--all`, `--only` / leftover IDs, `--skip`, `--only-manager`, `--skip-manager`, `--target`; `--json` wet-run requires `--yes`) |
-| `updates` | Background checker (`check` / `start` / `stop` / `status`; `--target`, `--only`, `--skip`, `--only-manager`, `--skip-manager` on check/start) |
+| `updates` | Background checker (`check` / `preflight` / `start` / `stop` / `status`). `preflight` is read-only. Filter flags apply to `check` only |
 | `profile` | Named overlays (`list` / `create` / `switch`; refused on portable specs, schema v8 and newer) |
 | `pull` | Fetch spec + file assets from `repo` |
 | `migrate` | v1–v7 → v8 targets (refuses v9 and v10; they are already portable) |
@@ -404,7 +404,7 @@ the command does.
 
 ### Updates checker
 
-`genv updates start` registers a user systemd timer (Linux), launchd job (macOS), or Task Scheduler task (`schtasks`, Windows). Default behavior is check / log / notify for **tracked packages only**. Set `"autoApply": true` in the `updates` block to apply those tracked upgrades automatically. The timer is non-interactive: it never prompts for sudo or UAC, and skips packages that need elevation (logged in `updates.log`). OS vendor and firmware updates are not part of the checker — use `genv upgrade` for that. Details: [SCHEMA.md](SCHEMA.md#updates).
+`genv updates start` registers a user systemd timer (Linux), launchd job (macOS), or Task Scheduler task (`schtasks`, Windows). Default behavior is check / log / notify for **tracked packages only**. Set `"autoApply": true` in the `updates` block to apply those tracked upgrades automatically. The timer is non-interactive: it never prompts for sudo or UAC, and skips packages that need elevation (logged in `updates.log`). OS vendor and firmware updates are not part of the checker. Use `genv upgrade` for that. `genv updates preflight` prints the effective unattended policy (eligible, deferred, excluded, unknown) from `updates.*` without refreshing indexes, prompting, or writing the spec or lock. It does not check whether an update exists. `--probe-sudo` runs the same `sudo -n true` probe the scheduler uses and never prompts. A registered check-only timer does not upgrade anything. Details: [SCHEMA.md](SCHEMA.md#updates).
 
 ### Exit codes
 

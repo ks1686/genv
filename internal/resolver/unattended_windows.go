@@ -17,3 +17,11 @@ func processElevated() bool {
 func sudoNoninteractiveOK() bool {
 	return false
 }
+
+// ElevationIdentity reports the Windows token state. Preflight never attempts UAC.
+func ElevationIdentity() string {
+	if processElevated() {
+		return "elevated"
+	}
+	return "unelevated"
+}
