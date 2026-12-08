@@ -110,6 +110,9 @@ func (s *execSupervisor) run(ctx context.Context, args ...string) ([]byte, error
 	if errors.Is(cctx.Err(), context.DeadlineExceeded) {
 		return buf.Bytes(), fmt.Errorf("supervisor timed out")
 	}
+	if err != nil && buf.Len() > 0 {
+		return buf.Bytes(), fmt.Errorf("%w: %s", err, strings.TrimSpace(buf.String()))
+	}
 	return buf.Bytes(), err
 }
 

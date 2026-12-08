@@ -13,7 +13,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -263,6 +262,11 @@ func TestR6RuntimeDir(t *testing.T) {
 	}
 	env2 := newEnv(t)
 	env2.installOK(t)
+	// A short runtime path stays under Darwin's 104-byte sun_path limit
+	// when the test root is /var/folders/...
+	env2.l.RuntimeDir = "/s"
+	env2.l.SocketName = "k"
+	env2.cfg.Layout = env2.l
 	rt = env2.l.Path(env2.l.RuntimeDir, "")
 	if err := os.MkdirAll(rt, 0o755); err != nil {
 		t.Fatal(err)
@@ -909,16 +913,6 @@ type envFixture struct {
 func newEnv(t *testing.T) *envFixture {
 	t.Helper()
 	root := t.TempDir()
-	if runtime.GOOS == "darwin" {
-		// GitHub's TMPDIR is under /var/folders and the socket path then
-		// exceeds the 104-byte sun_path limit.
-		short, err := os.MkdirTemp("/tmp", "gv")
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = os.RemoveAll(short) })
-		root = short
-	}
 	uid := uint32(os.Getuid())
 	gid := uint32(os.Getgid())
 	l, err := LayoutFor("linux")

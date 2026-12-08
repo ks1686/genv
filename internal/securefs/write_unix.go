@@ -515,6 +515,9 @@ func listNames(fd int) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
+	// Dup shares the directory offset. Rewind so a second listing still
+	// sees every entry.
+	_, _ = unix.Seek(dup, 0, io.SeekStart)
 	f := os.NewFile(uintptr(dup), "dir")
 	defer func() { _ = f.Close() }()
 	entries, err := f.ReadDir(-1)

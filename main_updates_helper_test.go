@@ -63,6 +63,30 @@ func TestHelperPolicyCheckJSONAfterFile(t *testing.T) {
 	}
 }
 
+func TestHelperUsageAndStatusJSON(t *testing.T) {
+	err := captureStderr(t, func() {
+		if code := updatesCmd([]string{"helper"}); code != exitUsage {
+			t.Fatalf("bare helper = %d", code)
+		}
+	})
+	if !strings.Contains(err, "install does not enable") {
+		t.Fatalf("usage %s", err)
+	}
+	if code := updatesCmd([]string{"helper", "help"}); code != exitOK {
+		t.Fatalf("help = %d", code)
+	}
+	var code int
+	out := captureStdout(t, func() {
+		code = updatesCmd([]string{"helper", "status", "--json"})
+	})
+	if code != exitOK && code != exitLogic {
+		t.Fatalf("status json = %d\n%s", code, out)
+	}
+	if !strings.Contains(out, "updates helper status") {
+		t.Fatalf("json %s", out)
+	}
+}
+
 func TestHelperStatusAbsent(t *testing.T) {
 	// Status is read-only. On a machine where the layout is absent or the
 	// paths are not root-owned for this user, the command still returns.
