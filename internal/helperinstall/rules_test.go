@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -908,6 +909,16 @@ type envFixture struct {
 func newEnv(t *testing.T) *envFixture {
 	t.Helper()
 	root := t.TempDir()
+	if runtime.GOOS == "darwin" {
+		// GitHub's TMPDIR is under /var/folders and the socket path then
+		// exceeds the 104-byte sun_path limit.
+		short, err := os.MkdirTemp("/tmp", "gv")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.RemoveAll(short) })
+		root = short
+	}
 	uid := uint32(os.Getuid())
 	gid := uint32(os.Getgid())
 	l, err := LayoutFor("linux")

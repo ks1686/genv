@@ -57,10 +57,16 @@ func testForeignOwnerLayout(t *testing.T) {
 	}
 	noPath := filepath.Join(dir, "no")
 	if err := createAsUID(t, noPath, "file", "no"); err != nil {
+		if namespaceRefused(err) {
+			t.Skipf("this kernel refuses a second uid in the user namespace: %v", err)
+		}
 		t.Fatalf("create foreign file: %v", err)
 	}
 	link := filepath.Join(dir, "slink")
 	if err := createAsUID(t, link, "symlink", "ok"); err != nil {
+		if namespaceRefused(err) {
+			t.Skipf("this kernel refuses a second uid in the user namespace: %v", err)
+		}
 		t.Fatalf("create foreign symlink: %v", err)
 	}
 	if err := os.Chmod(dir, 0o755); err != nil {
@@ -114,9 +120,15 @@ func createAsUID(t *testing.T, path, kind, target string) error {
 	)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
-		return fmt.Errorf("%w: %s", err, out)
+		mapb, _ := os.ReadFile("/proc/self/uid_map")
+		return fmt.Errorf("%w: %s uid_map=%s", err, out, mapb)
 	}
 	return nil
+}
+
+func namespaceRefused(err error) bool {
+	msg := err.Error()
+	return strings.Contains(msg, "operation not permitted") || strings.Contains(msg, "invalid argument")
 }
 
 func runInUserNamespace(t *testing.T, cmd *exec.Cmd) ([]byte, error) {

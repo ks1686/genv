@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -307,6 +308,9 @@ func TestR1OwnerMismatch(t *testing.T) {
 	cmd.Env = append(os.Environ(), "GENV_HELPER_NS=1")
 	// The wrapper maps uids then re-execs. See runInUserNamespace.
 	out, err := runInUserNamespace(t, cmd)
+	if strings.Contains(string(out), "--- SKIP") {
+		t.Logf("foreign-owner layout skipped:\n%s", out)
+	}
 	if err != nil {
 		t.Fatalf("namespace owner test: %v\n%s", err, out)
 	}
