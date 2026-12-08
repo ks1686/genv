@@ -652,14 +652,23 @@ func mustMkdir(t *testing.T, path string, mode os.FileMode) {
 
 func mustMkdirAll(t *testing.T, path string, mode os.FileMode) {
 	t.Helper()
+	stop := path
+	for {
+		parent := filepath.Dir(stop)
+		if parent == stop {
+			break
+		}
+		if st, err := os.Stat(parent); err == nil && st.IsDir() {
+			stop = parent
+			break
+		}
+		stop = parent
+	}
 	if err := os.MkdirAll(path, mode); err != nil {
 		t.Fatal(err)
 	}
-	for p := path; p != "/" && p != "/tmp" && p != "/var/tmp" && p != "/private/tmp"; p = filepath.Dir(p) {
+	for p := path; p != stop && p != filepath.Dir(p); p = filepath.Dir(p) {
 		mustChmod(t, p, mode)
-		if filepath.Dir(p) == p {
-			break
-		}
 	}
 }
 

@@ -481,15 +481,17 @@ func (d Dir) RemoveIfEmpty() error {
 // Names lists directory entries. It does not follow symlinks.
 func (d Dir) Names() ([]string, error) { return listNames(d.fd) }
 
-// SweepTemps removes leftover ".<name>.tmp-*" files owned by the trusted uid.
-func (d Dir) SweepTemps() (int, error) {
+// SweepTemps removes leftover temps for one helper file: ".<base>.tmp-*",
+// regular and owned by the trusted uid. Other dotfiles are left alone.
+func (d Dir) SweepTemps(base string) (int, error) {
+	prefix := "." + base + ".tmp-"
 	names, err := listNames(d.fd)
 	if err != nil {
 		return 0, err
 	}
 	n := 0
 	for _, name := range names {
-		if !strings.HasPrefix(name, ".") || !strings.Contains(name, ".tmp-") {
+		if !strings.HasPrefix(name, prefix) {
 			continue
 		}
 		var st unix.Stat_t

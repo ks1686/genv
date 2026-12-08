@@ -46,6 +46,23 @@ func TestHelperCLIUnknownAndNotRoot(t *testing.T) {
 	}
 }
 
+func TestHelperPolicyCheckJSONAfterFile(t *testing.T) {
+	bad := filepath.Join(t.TempDir(), "bad.json")
+	if err := os.WriteFile(bad, []byte(`{"reboot":true}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var code int
+	out := captureStdout(t, func() {
+		code = updatesCmd([]string{"helper", "policy", "check", bad, "--json"})
+	})
+	if code != exitValidation {
+		t.Fatalf("policy check FILE --json = %d\n%s", code, out)
+	}
+	if !strings.Contains(out, `"ok":false`) && !strings.Contains(out, `"ok": false`) {
+		t.Fatalf("json %s", out)
+	}
+}
+
 func TestHelperStatusAbsent(t *testing.T) {
 	// Status is read-only. On a machine where the layout is absent or the
 	// paths are not root-owned for this user, the command still returns.

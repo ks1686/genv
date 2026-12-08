@@ -58,7 +58,7 @@ func (d Dir) RemoveIfEmpty() error { return ErrUnsupported }
 
 func (d Dir) Names() ([]string, error) { return nil, ErrUnsupported }
 
-func (d Dir) SweepTemps() (int, error) { return 0, ErrUnsupported }
+func (d Dir) SweepTemps(base string) (int, error) { return 0, ErrUnsupported }
 
 func SetFault(f *Fault) func() { return func() {} }
 

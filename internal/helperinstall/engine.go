@@ -156,11 +156,19 @@ func RunUninstall(ctx context.Context, cfg RunConfig, purge bool) (int, Report) 
 		AfterLock()
 	}
 	if cfg.Supervisor != nil {
-		_ = cfg.Supervisor.DeactivateAndForget(ctx)
-		st, err := cfg.Supervisor.Inspect(ctx)
-		if err == nil && st.Active {
+		if err := cfg.Supervisor.DeactivateAndForget(ctx); err != nil {
 			removeLock = false
-			say(cfg.err(), "genv updates helper uninstall: service is still active\n")
+			say(cfg.err(), "genv updates helper uninstall: %v\n", err)
+			return 4, Report{}
+		}
+		st, err := cfg.Supervisor.Inspect(ctx)
+		if err != nil || st.Active {
+			removeLock = false
+			if err != nil {
+				say(cfg.err(), "genv updates helper uninstall: %v\n", err)
+			} else {
+				say(cfg.err(), "genv updates helper uninstall: service is still active\n")
+			}
 			return 4, Report{}
 		}
 	}
@@ -273,7 +281,7 @@ func applyInstall(ctx context.Context, cfg RunConfig, pol helperpolicy.Validated
 	if err := refuseInsecure(l, filepath.Join(l.BinaryDir, l.BinaryFile), fileWant(uid, gid, 0o755)); err != nil {
 		return rollback(fmt.Errorf("binary: %w", err))
 	}
-	existingBin, _ := os.ReadFile(l.Path(l.BinaryDir, l.BinaryFile))
+	existingBin, _ := securefs.ReadFileVerifiedFrom(l.fsRoot(), l.rel(filepath.Join(l.BinaryDir, l.BinaryFile)), fileWant(uid, gid, 0o755), 256<<20)
 	if len(existingBin) > 0 {
 		rel := versionRelation(readVersion(existingBin), cfg.RunningVersion)
 		if rel == "downgrade" || rel == "differs" {
@@ -452,8 +460,11 @@ func removeIdentified(l Layout, dirPath, name string, uid, gid uint32, match fun
 	if !owned(abs, uid) {
 		return []string{abs + " (not owned by the trusted user)"}, false, nil
 	}
-	b, err := os.ReadFile(abs)
+	b, err := securefs.ReadFileVerifiedFrom(l.fsRoot(), l.rel(filepath.Join(dirPath, name)), fileWant(uid, gid, 0o644), 1<<20)
 	if err != nil {
+		if errors.Is(err, securefs.ErrInsecure) || errors.Is(err, securefs.ErrNotRegular) {
+			return []string{abs + " (" + err.Error() + ")"}, false, nil
+		}
 		return nil, false, err
 	}
 	ok, why := match(b)
@@ -468,7 +479,7 @@ func removeIdentified(l Layout, dirPath, name string, uid, gid uint32, match fun
 	if err := d.Remove(name); err != nil {
 		return nil, false, err
 	}
-	_, _ = d.SweepTemps()
+	_, _ = d.SweepTemps(name)
 	return nil, true, nil
 }
 
@@ -477,6 +488,9 @@ func removeBinary(l Layout, uid, gid uint32) ([]string, string, error) {
 	var kept []string
 	d, err := openShared(l, dirPath, uid, gid)
 	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, "", nil
+		}
 		return nil, "", err
 	}
 	defer func() { _ = d.Close() }()
@@ -507,8 +521,11 @@ func removeBinary(l Layout, uid, gid uint32) ([]string, string, error) {
 	if !owned(abs, uid) {
 		return append(kept, abs+" (not owned by the trusted user)"), "", nil
 	}
-	b, err := os.ReadFile(abs)
+	b, err := securefs.ReadFileVerifiedFrom(l.fsRoot(), l.rel(filepath.Join(dirPath, name)), fileWant(uid, gid, 0o755), 256<<20)
 	if err != nil {
+		if errors.Is(err, securefs.ErrInsecure) || errors.Is(err, securefs.ErrNotRegular) {
+			return append(kept, abs+" ("+err.Error()+")"), "", nil
+		}
 		return nil, "", err
 	}
 	h := sha256.Sum256(b)

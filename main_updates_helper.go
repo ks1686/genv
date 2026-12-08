@@ -8,6 +8,7 @@ import (
 	"os"
 	"runtime"
 	"strconv"
+	"strings"
 
 	"github.com/ks1686/genv/internal/helperinstall"
 	"github.com/ks1686/genv/internal/helperpolicy"
@@ -161,15 +162,28 @@ func updatesHelperPolicyCmd(args []string) int {
 		fPrintln(os.Stderr, "usage: genv updates helper policy check FILE [--json]")
 		fs.PrintDefaults()
 	}
-	if err := fs.Parse(args[1:]); err != nil {
+	var file string
+	var flagArgs []string
+	for _, a := range args[1:] {
+		if strings.HasPrefix(a, "-") {
+			flagArgs = append(flagArgs, a)
+			continue
+		}
+		if file != "" {
+			fs.Usage()
+			return exitUsage
+		}
+		file = a
+	}
+	if err := fs.Parse(flagArgs); err != nil {
 		return flagParseExit(err)
 	}
-	if fs.NArg() != 1 {
+	if file == "" {
 		fs.Usage()
 		return exitUsage
 	}
 	cfg := helperRunConfig()
-	cfg.PolicyPath = fs.Arg(0)
+	cfg.PolicyPath = file
 	if *jsonOut {
 		return helperPolicyCheckJSON(cfg)
 	}

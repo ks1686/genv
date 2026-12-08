@@ -348,6 +348,52 @@ func TestR8IdempotentAndDowngrade(t *testing.T) {
 	}
 }
 
+func TestUninstallAbortsWhenSupervisorFails(t *testing.T) {
+	env := newEnv(t)
+	env.installOK(t)
+	before := tree(t, env.root)
+	env.fake.DeactivateErr = errors.New("systemctl timed out")
+	if code, _ := RunUninstall(context.Background(), env.cfg, false); code == 0 {
+		t.Fatal("uninstall succeeded after a supervisor error")
+	}
+	if tree(t, env.root) != before {
+		t.Fatal("supervisor error deleted files")
+	}
+	env.fake.DeactivateErr = nil
+	env.fake.InspectErr = errors.New("systemctl is-active failed")
+	if code, _ := RunUninstall(context.Background(), env.cfg, false); code == 0 {
+		t.Fatal("uninstall succeeded when inspect failed")
+	}
+	if tree(t, env.root) != before {
+		t.Fatal("inspect error deleted files")
+	}
+}
+
+func TestUninstallMissingBinaryDir(t *testing.T) {
+	env := newEnv(t)
+	if err := os.RemoveAll(filepath.Join(env.root, "usr")); err != nil {
+		t.Fatal(err)
+	}
+	if code, _ := RunUninstall(context.Background(), env.cfg, false); code != 0 {
+		t.Fatalf("missing binary dir uninstall = %d", code)
+	}
+}
+
+func TestSweepTempsLeavesForeign(t *testing.T) {
+	env := newEnv(t)
+	env.installOK(t)
+	foreign := filepath.Join(env.l.Path(env.l.UnitDir, ""), ".other.tmp-abc")
+	if err := os.WriteFile(foreign, []byte("keep"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if code, _ := RunUninstall(context.Background(), env.cfg, false); code != 0 {
+		t.Fatalf("uninstall = %d", code)
+	}
+	if _, err := os.Stat(foreign); err != nil {
+		t.Fatal("foreign temp was removed")
+	}
+}
+
 func TestR9Uninstall(t *testing.T) {
 	env := newEnv(t)
 	env.cfg.PolicyPath = env.writePolicy()
@@ -825,14 +871,19 @@ func unixChmodTree(t *testing.T, root string) {
 }
 
 type fakeSup struct {
-	Calls  []string
-	Active bool
+	Calls         []string
+	Active        bool
+	DeactivateErr error
+	InspectErr    error
 }
 
 func (f *fakeSup) Kind() string                    { return "systemd" }
 func (f *fakeSup) Available(context.Context) error { return nil }
 func (f *fakeSup) Inspect(context.Context) (SupervisorState, error) {
 	f.Calls = append(f.Calls, "inspect")
+	if f.InspectErr != nil {
+		return SupervisorState{}, f.InspectErr
+	}
 	return SupervisorState{Active: f.Active}, nil
 }
 func (f *fakeSup) ReloadUnits(context.Context) error {
@@ -841,7 +892,7 @@ func (f *fakeSup) ReloadUnits(context.Context) error {
 }
 func (f *fakeSup) DeactivateAndForget(context.Context) error {
 	f.Calls = append(f.Calls, "disable --now", "reset-failed")
-	return nil
+	return f.DeactivateErr
 }
 
 type envFixture struct {

@@ -24,17 +24,12 @@ func inspect(ctx context.Context, cfg RunConfig) Status {
 	type item struct {
 		name, dir, file string
 		want            securefs.Want
-		check           func(path string, c *Component)
+		max             int64
+		check           func(body []byte, c *Component)
 	}
 	items := []item{
 		{name: "policy-dir", dir: l.PolicyDir, want: dirWant(uid, gid, true)},
-		{name: "policy", dir: l.PolicyDir, file: l.PolicyFile, want: fileWant(uid, gid, 0o644), check: func(path string, c *Component) {
-			b, err := os.ReadFile(path)
-			if err != nil {
-				c.OK = false
-				c.Problem = err.Error()
-				return
-			}
+		{name: "policy", dir: l.PolicyDir, file: l.PolicyFile, want: fileWant(uid, gid, 0o644), max: helperpolicy.MaxPolicyBytes, check: func(b []byte, c *Component) {
 			sum := sha256.Sum256(b)
 			st.PolicySHA256 = hex.EncodeToString(sum[:])
 			pol, issues := helperpolicy.Load(b, cfg.Host)
@@ -47,13 +42,7 @@ func inspect(ctx context.Context, cfg RunConfig) Status {
 			summ := pol.Summary()
 			st.Policy = &summ
 		}},
-		{name: "binary", dir: l.BinaryDir, file: l.BinaryFile, want: fileWant(uid, gid, 0o755), check: func(path string, c *Component) {
-			b, err := os.ReadFile(path)
-			if err != nil {
-				c.OK = false
-				c.Problem = err.Error()
-				return
-			}
+		{name: "binary", dir: l.BinaryDir, file: l.BinaryFile, want: fileWant(uid, gid, 0o755), max: 256 << 20, check: func(b []byte, c *Component) {
 			sum := sha256.Sum256(b)
 			st.BinarySHA256 = hex.EncodeToString(sum[:])
 			st.InstalledVersion = readVersion(b)
@@ -68,13 +57,7 @@ func inspect(ctx context.Context, cfg RunConfig) Status {
 				}
 			}
 		}},
-		{name: "unit", dir: l.UnitDir, file: l.UnitFile, want: fileWant(uid, gid, 0o644), check: func(path string, c *Component) {
-			b, err := os.ReadFile(path)
-			if err != nil {
-				c.OK = false
-				c.Problem = err.Error()
-				return
-			}
+		{name: "unit", dir: l.UnitDir, file: l.UnitFile, want: fileWant(uid, gid, 0o644), max: 1 << 20, check: func(b []byte, c *Component) {
 			if string(b) != string(unitBytes(l.OS)) {
 				c.OK = false
 				c.Problem = "content does not match"
@@ -111,10 +94,21 @@ func inspect(ctx context.Context, cfg RunConfig) Status {
 			st.Components = append(st.Components, c)
 			continue
 		}
+		var body []byte
+		if it.check != nil {
+			body, err = h.ReadAll(it.max)
+		}
 		_ = h.Close()
+		if err != nil {
+			c.OK = false
+			c.Problem = err.Error()
+			drifted = true
+			st.Components = append(st.Components, c)
+			continue
+		}
 		c.OK = true
 		if it.check != nil {
-			it.check(c.Path, &c)
+			it.check(body, &c)
 			if !c.OK {
 				drifted = true
 			}

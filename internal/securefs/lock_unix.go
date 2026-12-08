@@ -13,14 +13,12 @@ import (
 func AcquireLock(dir Dir, name string, uid uint32) (*Lock, error) {
 	var st unix.Stat_t
 	err := unix.Fstatat(dir.fd, name, &st, unix.AT_SYMLINK_NOFOLLOW)
-	created := false
 	var fd int
 	if err == unix.ENOENT {
 		fd, err = unix.Openat(dir.fd, name, unix.O_CREAT|unix.O_EXCL|unix.O_NOFOLLOW|unix.O_RDWR|unix.O_CLOEXEC, 0o600)
 		if err != nil {
 			return nil, err
 		}
-		created = true
 		if err := fchownExact(fd, uid, dir.gid); err != nil {
 			_ = unix.Close(fd)
 			_ = unix.Unlinkat(dir.fd, name, 0)
@@ -56,9 +54,8 @@ func AcquireLock(dir Dir, name string, uid uint32) (*Lock, error) {
 	}
 	if err := unix.Flock(fd, unix.LOCK_EX|unix.LOCK_NB); err != nil {
 		_ = unix.Close(fd)
-		if created {
-			_ = unix.Unlinkat(dir.fd, name, 0)
-		}
+		// Leave the name in place. Unlinking here can remove a lock another
+		// caller already holds if the directory entry was replaced.
 		if err == unix.EWOULDBLOCK || err == unix.EAGAIN {
 			return nil, ErrLockHeld
 		}
@@ -93,18 +90,18 @@ func (k *Lock) Release(remove bool) error {
 		k.fd = -1
 		k.dir = -1
 	}()
-	same := false
 	if remove {
 		var st unix.Stat_t
 		if err := unix.Fstatat(k.dir, k.name, &st, unix.AT_SYMLINK_NOFOLLOW); err == nil {
-			same = devOf(&st) == k.dev && st.Ino == k.ino
+			if devOf(&st) == k.dev && st.Ino == k.ino {
+				// Unlink while the flock is still held so the name cannot be
+				// reopened as this inode before the lock is dropped.
+				if err := unix.Unlinkat(k.dir, k.name, 0); err != nil && err != unix.ENOENT {
+					_ = unix.Flock(k.fd, unix.LOCK_UN)
+					return err
+				}
+			}
 		}
 	}
-	if err := unix.Flock(k.fd, unix.LOCK_UN); err != nil {
-		return err
-	}
-	if remove && same {
-		return unix.Unlinkat(k.dir, k.name, 0)
-	}
-	return nil
+	return unix.Flock(k.fd, unix.LOCK_UN)
 }

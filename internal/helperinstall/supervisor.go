@@ -143,20 +143,51 @@ func (s *execSupervisor) Inspect(ctx context.Context) (SupervisorState, error) {
 	var st SupervisorState
 	if s.kind == "launchd" {
 		out, err := s.run(ctx, "print", "system/"+s.label)
-		if err != nil {
-			return st, nil
+		active, fatal := supervisorActive(out, err)
+		if fatal != nil {
+			return st, fatal
 		}
-		text := string(out)
-		st.Loaded = !strings.Contains(text, "Could not find service")
-		st.Active = strings.Contains(text, "state = running")
+		st.Active = active
+		st.Loaded = active || !supervisorAbsent(out, err)
 		return st, nil
 	}
-	en, _ := s.run(ctx, "is-enabled", s.label)
-	ac, _ := s.run(ctx, "is-active", s.label)
+	en, enErr := s.run(ctx, "is-enabled", s.label)
+	if _, fatal := supervisorActive(en, enErr); fatal != nil {
+		return st, fatal
+	}
+	ac, acErr := s.run(ctx, "is-active", s.label)
+	active, fatal := supervisorActive(ac, acErr)
+	if fatal != nil {
+		return st, fatal
+	}
 	st.Enabled = strings.TrimSpace(string(en)) == "enabled"
-	st.Active = strings.TrimSpace(string(ac)) == "active"
-	st.Loaded = st.Active || strings.TrimSpace(string(en)) != ""
+	st.Active = active
+	st.Loaded = st.Active || st.Enabled
 	return st, nil
+}
+
+func supervisorActive(out []byte, err error) (bool, error) {
+	text := strings.ToLower(string(out))
+	if strings.Contains(text, "state = running") || strings.TrimSpace(text) == "active" {
+		return true, nil
+	}
+	if err == nil || supervisorAbsent(out, err) {
+		return false, nil
+	}
+	return false, err
+}
+
+func supervisorAbsent(out []byte, err error) bool {
+	blob := strings.ToLower(string(out))
+	if err != nil {
+		blob += " " + strings.ToLower(err.Error())
+	}
+	for _, s := range []string{"inactive", "disabled", "not-found", "not found", "unknown", "failed", "no such", "could not find", "could not be found"} {
+		if strings.Contains(blob, s) {
+			return true
+		}
+	}
+	return false
 }
 
 func tolerated(err error) bool {
