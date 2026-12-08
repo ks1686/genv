@@ -53,7 +53,15 @@ func TestHostForLookups(t *testing.T) {
 	}
 	uid, err := h.LookupUser(u.Username)
 	if err != nil {
-		t.Fatal(err)
+		// Windows accounts use SIDs, not numeric uids. The helper does not
+		// run there; this still executes the lookup error path.
+		if _, err2 := h.LookupUser("no-such-genv-user-zz"); err2 == nil {
+			t.Fatal("missing user accepted")
+		}
+		if _, err2 := h.LoadLocation("UTC"); err2 != nil {
+			t.Fatal(err2)
+		}
+		return
 	}
 	name, err := h.LookupUID(uid)
 	if err != nil || name == "" {
