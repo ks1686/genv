@@ -347,10 +347,12 @@ func partsUnder(root, p string) ([]string, error) {
 	return pathComponents(p), nil
 }
 
-// StatNoFollow returns the owner and mode of rel under root. It uses the same
-// lstat seam as VerifyChain, so a test that presents root ownership is seen
-// by uninstall as well as by the walk.
-func StatNoFollow(root, rel string) (uid uint32, mode os.FileMode, err error) {
+// StatNoFollow returns the owner and mode of the final component of rel.
+// Intermediate directories are opened by the same walk as VerifyChain, so a
+// root-owned symlink such as /usr/local is followed and a symlink owned by
+// anyone else is refused. The final name is lstat'd and is not followed.
+// uid is the owner that walk accepts. The lstat seam applies to that name.
+func StatNoFollow(root, rel string, uid uint32) (uint32, os.FileMode, error) {
 	if root == "" {
 		root = "/"
 	}
@@ -361,33 +363,20 @@ func StatNoFollow(root, rel string) (uid uint32, mode os.FileMode, err error) {
 	if len(parts) == 0 {
 		return 0, 0, fmt.Errorf("%w: empty path", ErrInsecure)
 	}
-	dirfd, err := unix.Open(root, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	parent := "."
+	if len(parts) > 1 {
+		parent = strings.Join(parts[:len(parts)-1], "/")
+	}
+	dir, err := OpenDir(root, parent, Want{UID: uid, Kind: KindDir, Mode: 0o755})
 	if err != nil {
 		return 0, 0, err
 	}
-	for i, name := range parts {
-		if name == ".." {
-			_ = unix.Close(dirfd)
-			return 0, 0, fmt.Errorf("%w: path escapes root", ErrInsecure)
-		}
-		if i == len(parts)-1 {
-			var st unix.Stat_t
-			err = lstatAt(dirfd, name, &st)
-			_ = unix.Close(dirfd)
-			if err != nil {
-				return 0, 0, err
-			}
-			return st.Uid, fileModeOf(&st), nil
-		}
-		next, oerr := unix.Openat(dirfd, name, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
-		_ = unix.Close(dirfd)
-		if oerr != nil {
-			return 0, 0, oerr
-		}
-		dirfd = next
+	defer func() { _ = dir.Close() }()
+	var st unix.Stat_t
+	if err := lstatAt(dir.fd, parts[len(parts)-1], &st); err != nil {
+		return 0, 0, err
 	}
-	_ = unix.Close(dirfd)
-	return 0, 0, fmt.Errorf("%w: empty path", ErrInsecure)
+	return st.Uid, fileModeOf(&st), nil
 }
 
 func fileModeOf(st *unix.Stat_t) os.FileMode {

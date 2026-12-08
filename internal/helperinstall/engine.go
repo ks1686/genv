@@ -606,7 +606,7 @@ func removeAll(ctx context.Context, cfg RunConfig, purge bool) (Report, []string
 
 func removeIdentified(l Layout, dirPath, name string, uid, gid uint32, match func([]byte) (bool, string)) (kept []string, removed bool, err error) {
 	abs := l.Path(dirPath, name)
-	_, mode, err := securefs.StatNoFollow(l.fsRoot(), l.rel(filepath.Join(dirPath, name)))
+	_, mode, err := securefs.StatNoFollow(l.fsRoot(), l.rel(filepath.Join(dirPath, name)), uid)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil, false, nil
@@ -667,7 +667,7 @@ func removeBinary(l Layout, uid, gid uint32) ([]string, string, error) {
 		}
 	}
 	abs := l.Path(dirPath, name)
-	_, mode, err := securefs.StatNoFollow(l.fsRoot(), l.rel(filepath.Join(dirPath, name)))
+	_, mode, err := securefs.StatNoFollow(l.fsRoot(), l.rel(filepath.Join(dirPath, name)), uid)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return kept, "", nil
@@ -760,7 +760,7 @@ func sweepRuntime(l Layout, uid, gid uint32) ([]string, error) {
 	var kept []string
 	for _, n := range names {
 		p := l.Path(l.RuntimeDir, n)
-		seen, mode, err := securefs.StatNoFollow(l.fsRoot(), l.rel(filepath.Join(l.RuntimeDir, n)))
+		seen, mode, err := securefs.StatNoFollow(l.fsRoot(), l.rel(filepath.Join(l.RuntimeDir, n)), uid)
 		if err != nil {
 			continue
 		}
@@ -834,7 +834,7 @@ func audit(l Layout, uid, gid uint32, purge bool) (string, error) {
 }
 
 func owned(l Layout, dir, name string, uid uint32) bool {
-	seen, _, err := securefs.StatNoFollow(l.fsRoot(), l.rel(filepath.Join(dir, name)))
+	seen, _, err := securefs.StatNoFollow(l.fsRoot(), l.rel(filepath.Join(dir, name)), uid)
 	return err == nil && seen == uid
 }
 

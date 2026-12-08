@@ -14,7 +14,7 @@ var sourceTimeout = 5 * time.Second
 // betweenWalks is unused on Windows.
 var betweenWalks func()
 
-func StatNoFollow(root, rel string) (uid uint32, mode os.FileMode, err error) {
+func StatNoFollow(root, rel string, uid uint32) (uint32, os.FileMode, error) {
 	return 0, 0, ErrUnsupported
 }
 

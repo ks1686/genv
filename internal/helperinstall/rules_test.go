@@ -533,6 +533,106 @@ func TestR9Uninstall(t *testing.T) {
 	}
 }
 
+func usePresentedOwner(t *testing.T, uid, gid uint32, foreignSymlink string) {
+	t.Helper()
+	origL, origF := securefsLstatAt, securefsFstatFD
+	t.Cleanup(func() { securefsLstatAt, securefsFstatFD = origL, origF })
+	securefsLstatAt = func(dirfd int, name string, st *unix.Stat_t) error {
+		if err := origL(dirfd, name, st); err != nil {
+			return err
+		}
+		st.Uid = uid
+		st.Gid = gid
+		if foreignSymlink != "" && name == foreignSymlink {
+			st.Uid = uid + 1
+		}
+		return nil
+	}
+	securefsFstatFD = func(fd int, st *unix.Stat_t) error {
+		if err := origF(fd, st); err != nil {
+			return err
+		}
+		st.Uid = uid
+		st.Gid = gid
+		return nil
+	}
+}
+
+func silverblueLocal(t *testing.T, env *envFixture) {
+	t.Helper()
+	local := filepath.Join(env.root, "usr", "local")
+	if err := os.Remove(local); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(env.root, "var", "usrlocal")
+	if err := os.MkdirAll(target, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := unix.Chmod(filepath.Join(env.root, "var"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := unix.Chmod(target, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("../var/usrlocal", local); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestUninstallFollowsTrustedLocalSymlink(t *testing.T) {
+	env := newEnv(t)
+	silverblueLocal(t, env)
+	usePresentedOwner(t, 0, 0, "")
+	env.cfg.TrustedUID = 0
+	env.cfg.TrustedGID = 0
+	env.cfg.PolicyPath = env.writePolicy()
+	pristine := tree(t, env.root)
+	env.installOK(t)
+	var out bytes.Buffer
+	env.cfg.Stdout = &out
+	env.cfg.Stderr = &bytes.Buffer{}
+	if code, rep := RunUninstall(context.Background(), env.cfg, false); code != 0 {
+		t.Fatalf("uninstall %d %+v", code, rep)
+	}
+	if got := tree(t, env.root); got != pristine {
+		t.Fatalf("tree differs\n got %s\nwant %s", got, pristine)
+	}
+	out.Reset()
+	if code, _ := RunUninstall(context.Background(), env.cfg, false); code != 0 || !strings.Contains(out.String(), "nothing to remove") {
+		t.Fatalf("second uninstall = %d %q", code, out.String())
+	}
+}
+
+func TestUninstallRefusesForeignLocalSymlink(t *testing.T) {
+	env := newEnv(t)
+	silverblueLocal(t, env)
+	usePresentedOwner(t, 0, 0, "local")
+	env.cfg.TrustedUID = 0
+	env.cfg.TrustedGID = 0
+	target := filepath.Join(env.root, "var", "usrlocal", "libexec")
+	if err := os.MkdirAll(target, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := unix.Chmod(target, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	bin := filepath.Join(target, "genv-updates-helper")
+	if err := os.WriteFile(bin, []byte("helper"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := unix.Chmod(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var errBuf bytes.Buffer
+	env.cfg.Stderr = &errBuf
+	if code, _ := RunUninstall(context.Background(), env.cfg, false); code == 0 || !strings.Contains(errBuf.String(), "symlink owner") {
+		t.Fatalf("foreign symlink uninstall = %d %q", code, errBuf.String())
+	}
+	if _, err := os.Stat(bin); err != nil {
+		t.Fatal("foreign symlink uninstall removed the binary")
+	}
+}
+
 func TestLinuxMissingLockDirLeavesArtifacts(t *testing.T) {
 	env := newEnv(t)
 	env.cfg.PolicyPath = env.writePolicy()
