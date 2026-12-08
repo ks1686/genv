@@ -256,6 +256,32 @@ func TestR1ACLRejected(t *testing.T) {
 	}
 }
 
+func TestDarwinApplicationSupportGroupWrite(t *testing.T) {
+	uid := uint32(os.Getuid())
+	gid := uint32(os.Getgid())
+	root := t.TempDir()
+	mustMkdir(t, root, 0o755)
+	lib := filepath.Join(root, "Library")
+	mustMkdir(t, lib, 0o755)
+	app := filepath.Join(lib, "Application Support")
+	mustMkdir(t, app, 0o775)
+	genvDir := filepath.Join(app, "genv")
+	mustMkdir(t, genvDir, 0o755)
+	want := Want{UID: uid, GID: gid, Mode: 0o755, Kind: KindDir, ExactMode: true, ExactGID: true}
+	if _, err := VerifyChainFrom(root, "Library/Application Support/genv", want); err != nil {
+		t.Fatalf("Application Support 0775: %v", err)
+	}
+	mustChmod(t, app, 0o777)
+	if _, err := VerifyChainFrom(root, "Library/Application Support/genv", want); err == nil {
+		t.Fatal("world-writable Application Support was accepted")
+	}
+	other := filepath.Join(root, "other")
+	mustMkdir(t, other, 0o775)
+	if _, err := VerifyChainFrom(root, "other", Want{UID: uid, GID: gid, Mode: 0o775, Kind: KindDir, ExactMode: true, ExactGID: true}); err == nil {
+		t.Fatal("unrelated group-writable directory was accepted")
+	}
+}
+
 func TestR1OwnerMismatch(t *testing.T) {
 	// The predicate VerifyChain uses must reject a different uid. A real
 	// second uid is covered when newuidmap can build a user namespace.

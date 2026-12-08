@@ -275,6 +275,12 @@ func (d Dir) WriteStreamAtomic(name string, r io.Reader, want Want, expectSHA256
 		return Result{}, err
 	}
 	if err := recheck(d.fd, name, want, got, dev, ino, f, ncall); err != nil {
+		// A create that fails recheck must not stay on disk. A replace already
+		// consumed the previous inode; leave that case for the caller, which
+		// only rolls back files this run created.
+		if !exists {
+			_ = unix.Unlinkat(d.fd, name, 0)
+		}
 		return Result{}, err
 	}
 	res := Result{SHA256: got, Dev: dev, Ino: ino}

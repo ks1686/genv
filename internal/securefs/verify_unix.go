@@ -127,7 +127,7 @@ func walk(rootfd int, rootPath string, parts []string, want Want, follow bool) (
 		return Handle{}, nil, err
 	}
 	if len(parts) > 0 {
-		if err := checkIntermediateFD(dirfd, want); err != nil {
+		if err := checkIntermediateFD(dirfd, want, false); err != nil {
 			_ = unix.Close(dirfd)
 			return Handle{}, nil, err
 		}
@@ -159,7 +159,7 @@ func walk(rootfd int, rootPath string, parts []string, want Want, follow bool) (
 				_ = unix.Close(dirfd)
 				return Handle{}, nil, err
 			}
-			if err := checkIntermediateFD(pfd, want); err != nil {
+			if err := checkIntermediateFD(pfd, want, false); err != nil {
 				_ = unix.Close(pfd)
 				_ = unix.Close(dirfd)
 				return Handle{}, nil, err
@@ -220,7 +220,7 @@ func walk(rootfd int, rootPath string, parts []string, want Want, follow bool) (
 				if err != nil {
 					return Handle{}, nil, err
 				}
-				if err := checkIntermediateFD(dirfd, want); err != nil {
+				if err := checkIntermediateFD(dirfd, want, false); err != nil {
 					_ = unix.Close(dirfd)
 					return Handle{}, nil, err
 				}
@@ -234,7 +234,8 @@ func walk(rootfd int, rootPath string, parts []string, want Want, follow bool) (
 				_ = unix.Close(dirfd)
 				return Handle{}, nil, fmt.Errorf("%w: %s is not a directory", ErrInsecure, name)
 			}
-			if err := checkIntermediateStat(&st, want); err != nil {
+			allowGroup := darwinAppSupport(name, resolved, modeOf(&st))
+			if err := checkIntermediateStat(&st, want, allowGroup); err != nil {
 				_ = unix.Close(dirfd)
 				return Handle{}, nil, err
 			}
@@ -243,7 +244,7 @@ func walk(rootfd int, rootPath string, parts []string, want Want, follow bool) (
 				_ = unix.Close(dirfd)
 				return Handle{}, nil, err
 			}
-			if err := checkIntermediateFD(next, want); err != nil {
+			if err := checkIntermediateFD(next, want, allowGroup); err != nil {
 				_ = unix.Close(next)
 				_ = unix.Close(dirfd)
 				return Handle{}, nil, err
@@ -338,12 +339,12 @@ func readlinkat(dirfd int, name string) (string, error) {
 	}
 }
 
-func checkIntermediateFD(fd int, want Want) error {
+func checkIntermediateFD(fd int, want Want, allowGroup bool) error {
 	var st unix.Stat_t
 	if err := unix.Fstat(fd, &st); err != nil {
 		return err
 	}
-	if err := checkIntermediateStat(&st, want); err != nil {
+	if err := checkIntermediateStat(&st, want, allowGroup); err != nil {
 		return err
 	}
 	ok, err := hasACL(fd)
@@ -356,17 +357,30 @@ func checkIntermediateFD(fd int, want Want) error {
 	return nil
 }
 
-func checkIntermediateStat(st *unix.Stat_t, want Want) error {
+func checkIntermediateStat(st *unix.Stat_t, want Want, allowGroup bool) error {
 	if st.Mode&unix.S_IFMT != unix.S_IFDIR {
 		return fmt.Errorf("%w: not a directory", ErrInsecure)
 	}
 	if !componentOwnerOK(st.Uid, want.UID) {
 		return fmt.Errorf("%w: directory owner", ErrInsecure)
 	}
-	if err := modeBits(modeOf(st), false, 0); err != nil {
+	if err := modeBits(modeOf(st), false, 0, allowGroup); err != nil {
 		return err
 	}
 	return nil
+}
+
+// darwinAppSupport is the one pre-existing directory the signed-off macOS
+// layout has to cross. /Library/Application Support is root:admin mode 0775
+// on current macOS, so a blanket group-write rejection makes the policy
+// directory impossible to create. The exception is that exact path and mode:
+// owner must still match, world write and special bits stay rejected, and the
+// genv directory we create under it is still exact 0755.
+func darwinAppSupport(name string, parents []string, mode uint32) bool {
+	if name != "Application Support" || len(parents) != 1 || parents[0] != "Library" {
+		return false
+	}
+	return mode&0o7777 == 0o775
 }
 
 func checkFinalStat(st *unix.Stat_t, want Want) error {
@@ -390,7 +404,7 @@ func checkFinalStat(st *unix.Stat_t, want Want) error {
 	if want.ExactGID && st.Gid != want.GID {
 		return fmt.Errorf("%w: group", ErrInsecure)
 	}
-	return modeBits(modeOf(st), want.ExactMode, want.Mode)
+	return modeBits(modeOf(st), want.ExactMode, want.Mode, false)
 }
 
 func checkFinalFD(fd int, st *unix.Stat_t, want Want) error {
@@ -413,9 +427,9 @@ func checkFinalFD(fd int, st *unix.Stat_t, want Want) error {
 	return nil
 }
 
-func modeBits(mode uint32, exact bool, want os.FileMode) error {
+func modeBits(mode uint32, exact bool, want os.FileMode, allowGroup bool) error {
 	perm := mode & 0o7777
-	if perm&0o022 != 0 {
+	if perm&0o002 != 0 || (perm&0o020 != 0 && !allowGroup) {
 		return fmt.Errorf("%w: group or world writable", ErrInsecure)
 	}
 	if perm&0o7000 != 0 {

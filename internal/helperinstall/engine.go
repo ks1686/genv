@@ -1,6 +1,7 @@
 package helperinstall
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/sha256"
@@ -92,10 +93,16 @@ func RunInstall(ctx context.Context, cfg RunConfig) (int, Report) {
 	say(cfg.out(), "%s", pol.Summary().Human())
 	say(cfg.out(), "binary sha256: %s\n", binSum)
 
+	answer, eof := cfg.Answer, cfg.EOF
+	pinsReady := cfg.PolicyPin != "" && cfg.BinaryPin != ""
+	if cfg.Interactive && !pinsReady && answer == "" && !eof {
+		say(cfg.out(), "Install the privileged update helper? [y/N] ")
+		answer, eof = readConfirm(cfg.Stdin)
+	}
 	ok, ccode := DecideConfirm(ConfirmInput{
 		Interactive: cfg.Interactive,
-		Answer:      cfg.Answer,
-		EOF:         cfg.EOF,
+		Answer:      answer,
+		EOF:         eof,
 		PolicyPin:   cfg.PolicyPin,
 		BinaryPin:   cfg.BinaryPin,
 		PolicySum:   pol.SHA256(),
@@ -220,18 +227,23 @@ func holdLock(cfg RunConfig, createParent bool) (*securefs.Lock, int, error) {
 	return lock, 0, nil
 }
 
+type placedFile struct {
+	dir, name string
+}
+
 func applyInstall(ctx context.Context, cfg RunConfig, pol helperpolicy.Validated, exe *os.File, printed string) (Report, error) {
 	var rep Report
 	l := cfg.Layout
 	uid, gid := cfg.TrustedUID, cfg.TrustedGID
-	var created []string
+	var dirs []string
+	var files []placedFile
 
 	binDir, made, err := ensure(l, l.BinaryDir, uid, gid)
 	if err != nil {
 		return rep, fmt.Errorf("binary: %w", err)
 	}
 	if made {
-		created = append(created, l.BinaryDir)
+		dirs = append(dirs, l.BinaryDir)
 	}
 	defer func() { _ = binDir.Close() }()
 
@@ -240,13 +252,20 @@ func applyInstall(ctx context.Context, cfg RunConfig, pol helperpolicy.Validated
 		return rep, fmt.Errorf("policy-dir: %w", err)
 	}
 	if made {
-		created = append(created, l.PolicyDir)
+		dirs = append(dirs, l.PolicyDir)
 	}
 	defer func() { _ = polDir.Close() }()
 
 	rollback := func(fail error) (Report, error) {
-		for i := len(created) - 1; i >= 0; i-- {
-			_ = removeEmpty(l, created[i], uid, gid)
+		for i := len(files) - 1; i >= 0; i-- {
+			d, oerr := openShared(l, files[i].dir, uid, gid)
+			if oerr == nil {
+				_ = d.Remove(files[i].name)
+				_ = d.Close()
+			}
+		}
+		for i := len(dirs) - 1; i >= 0; i-- {
+			_ = removeEmpty(l, dirs[i], uid, gid)
 		}
 		return rep, fail
 	}
@@ -268,7 +287,7 @@ func applyInstall(ctx context.Context, cfg RunConfig, pol helperpolicy.Validated
 	rep.Steps = append(rep.Steps, stepOf("binary", l.Path(l.BinaryDir, l.BinaryFile), res))
 	rep.BinarySHA256 = res.SHA256
 	if res.Created {
-		created = append(created, filepath.Join(l.BinaryDir, l.BinaryFile))
+		files = append(files, placedFile{dir: l.BinaryDir, name: l.BinaryFile})
 	}
 
 	if err := refuseInsecure(l, filepath.Join(l.PolicyDir, l.PolicyFile), fileWant(uid, gid, 0o644)); err != nil {
@@ -279,6 +298,9 @@ func applyInstall(ctx context.Context, cfg RunConfig, pol helperpolicy.Validated
 		return rollback(fmt.Errorf("policy: %w", err))
 	}
 	rep.Steps = append(rep.Steps, stepOf("policy", l.Path(l.PolicyDir, l.PolicyFile), pres))
+	if pres.Created {
+		files = append(files, placedFile{dir: l.PolicyDir, name: l.PolicyFile})
+	}
 
 	unitDir, err := openShared(l, l.UnitDir, uid, gid)
 	if err != nil {
@@ -294,14 +316,14 @@ func applyInstall(ctx context.Context, cfg RunConfig, pol helperpolicy.Validated
 		return rollback(fmt.Errorf("unit: %w", err))
 	}
 	rep.Steps = append(rep.Steps, stepOf("unit", l.Path(l.UnitDir, l.UnitFile), ures))
+	if ures.Created {
+		files = append(files, placedFile{dir: l.UnitDir, name: l.UnitFile})
+	}
 	if l.OS == "linux" && cfg.Supervisor != nil && actionOf(ures) != ActionUnchanged {
 		if err := cfg.Supervisor.ReloadUnits(ctx); err != nil {
-			return rep, fmt.Errorf("reload: %w", err)
+			return rollback(fmt.Errorf("reload: %w", err))
 		}
 	}
-	// Created files are now committed; do not roll them back.
-	created = nil
-	_ = created
 	return rep, nil
 }
 
@@ -661,6 +683,18 @@ func writeIssues(w io.Writer, issues []helperpolicy.Issue) {
 	for _, iss := range issues {
 		say(w, "%s: %s\n", iss.Field, iss.Message)
 	}
+}
+
+func readConfirm(r io.Reader) (string, bool) {
+	if r == nil {
+		return "", true
+	}
+	line, err := bufio.NewReader(r).ReadString('\n')
+	line = strings.TrimRight(line, "\r\n")
+	if err != nil && strings.TrimSpace(line) == "" {
+		return "", true
+	}
+	return strings.TrimSpace(line), false
 }
 
 func say(w io.Writer, format string, args ...any) { _, _ = fmt.Fprintf(w, format, args...) }

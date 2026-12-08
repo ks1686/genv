@@ -629,6 +629,65 @@ func TestR17RecheckFailsInstall(t *testing.T) {
 	if !strings.Contains(buf.String(), "binary") && !strings.Contains(strings.ToLower(buf.String()), "re-verify") {
 		t.Fatalf("component not named:\n%s", buf.String())
 	}
+	if _, err := os.Stat(env.l.Path(env.l.BinaryDir, env.l.BinaryFile)); !os.IsNotExist(err) {
+		t.Fatal("recheck failure left the created binary")
+	}
+}
+
+func TestR2InteractivePrompt(t *testing.T) {
+	env := newEnv(t)
+	env.cfg.PolicyPath = env.writePolicy()
+	env.cfg.Interactive = true
+	env.cfg.Stdin = strings.NewReader("y\n")
+	env.cfg.PolicyPin = ""
+	env.cfg.BinaryPin = ""
+	code, _ := RunInstall(context.Background(), env.cfg)
+	if code != 0 {
+		t.Fatalf("tty yes = %d", code)
+	}
+	if _, err := os.Stat(env.l.Path(env.l.BinaryDir, env.l.BinaryFile)); err != nil {
+		t.Fatal(err)
+	}
+
+	env2 := newEnv(t)
+	env2.cfg.PolicyPath = env2.writePolicy()
+	env2.cfg.Interactive = true
+	env2.cfg.Stdin = strings.NewReader("n\n")
+	code, _ = RunInstall(context.Background(), env2.cfg)
+	if code != 0 {
+		t.Fatalf("tty no = %d", code)
+	}
+	if _, err := os.Stat(env2.l.Path(env2.l.BinaryDir, env2.l.BinaryFile)); !os.IsNotExist(err) {
+		t.Fatal("decline wrote the binary")
+	}
+
+	env3 := newEnv(t)
+	env3.cfg.PolicyPath = env3.writePolicy()
+	env3.cfg.Interactive = true
+	env3.cfg.Stdin = strings.NewReader("")
+	code, _ = RunInstall(context.Background(), env3.cfg)
+	if code != 4 {
+		t.Fatalf("tty eof = %d, want 4", code)
+	}
+}
+
+func TestInstallRollbackRemovesCreatedBinary(t *testing.T) {
+	env := newEnv(t)
+	env.cfg.PolicyPath = env.writePolicy()
+	env.cfg.PolicyPin = env.policySum()
+	env.cfg.BinaryPin = sha(env.exeBytes)
+	restore := securefs.SetFault(&securefs.Fault{FailAt: "write", OnCall: 2})
+	defer restore()
+	code, _ := RunInstall(context.Background(), env.cfg)
+	if code == 0 {
+		t.Fatal("policy write fault returned 0")
+	}
+	if _, err := os.Stat(env.l.Path(env.l.BinaryDir, env.l.BinaryFile)); !os.IsNotExist(err) {
+		t.Fatal("created binary survived a later failure")
+	}
+	if _, err := os.Stat(env.l.Path(env.l.PolicyDir, env.l.PolicyFile)); !os.IsNotExist(err) {
+		t.Fatal("policy file survived the failed write")
+	}
 }
 
 func TestR1InstallModes(t *testing.T) {
