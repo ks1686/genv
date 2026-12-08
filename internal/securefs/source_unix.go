@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -20,12 +21,15 @@ var SourceTimeout = 5 * time.Second
 // Tests use it to grow a file after the size check.
 var sourceReadHook func()
 
-// ReadSourceFile reads an untrusted policy source. The final component is
-// opened with O_NOFOLLOW and must be a regular file. The cap counts bytes
-// read, not the size reported by stat.
+// ReadSourceFile reads an untrusted policy source. Every component is opened
+// with O_NOFOLLOW. A symlink owned by a non-root user is refused, so a
+// directory symlink cannot point root at a different file. A root-owned
+// symlink (macOS /tmp and /etc) may be followed, with the same hop limit as
+// the install verifier. The final component must be a regular file. The cap
+// counts bytes read, not the size reported by stat.
 func ReadSourceFile(path string, max int64) ([]byte, error) {
 	deadline := time.Now().Add(SourceTimeout)
-	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	fd, err := openUntrusted(path)
 	if err != nil {
 		return nil, err
 	}
@@ -68,6 +72,101 @@ func ReadSourceFile(path string, max int64) ([]byte, error) {
 			return buf.Bytes(), nil
 		}
 	}
+}
+
+// openUntrusted walks path from "/" without following a symlink a non-root
+// user owns. The returned fd is the final component.
+func openUntrusted(path string) (int, error) {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return -1, err
+	}
+	parts := strings.Split(strings.TrimPrefix(abs, "/"), "/")
+	dirfd, err := unix.Open("/", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return -1, err
+	}
+	hops := 0
+	seen := map[[2]uint64]struct{}{}
+	for i := 0; i < len(parts); i++ {
+		name := parts[i]
+		if name == "" || name == "." {
+			continue
+		}
+		if name == ".." {
+			next, err := unix.Openat(dirfd, "..", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+			if err != nil {
+				_ = unix.Close(dirfd)
+				return -1, err
+			}
+			_ = unix.Close(dirfd)
+			dirfd = next
+			continue
+		}
+		var st unix.Stat_t
+		if err := unix.Fstatat(dirfd, name, &st, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+			_ = unix.Close(dirfd)
+			return -1, err
+		}
+		last := i == len(parts)-1
+		if st.Mode&unix.S_IFMT == unix.S_IFLNK {
+			if last || st.Uid != 0 || symlinkRejected(runtime.GOOS, modeOf(&st)&0o7777) {
+				_ = unix.Close(dirfd)
+				return -1, fmt.Errorf("%w: symlink in policy path", ErrInsecure)
+			}
+			dev, ino := devIno(&st)
+			key := [2]uint64{dev, ino}
+			if _, ok := seen[key]; ok {
+				_ = unix.Close(dirfd)
+				return -1, fmt.Errorf("%w: symlink loop", ErrInsecure)
+			}
+			seen[key] = struct{}{}
+			hops++
+			if hops > maxSymlinkHops {
+				_ = unix.Close(dirfd)
+				return -1, fmt.Errorf("%w: too many symlink hops", ErrInsecure)
+			}
+			target, err := readlinkat(dirfd, name)
+			if err != nil {
+				_ = unix.Close(dirfd)
+				return -1, err
+			}
+			reset, tparts, err := relativize("/", target)
+			if err != nil {
+				_ = unix.Close(dirfd)
+				return -1, err
+			}
+			rest := append([]string{}, parts[i+1:]...)
+			parts = append(tparts, rest...)
+			i = -1
+			if reset {
+				_ = unix.Close(dirfd)
+				dirfd, err = unix.Open("/", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+				if err != nil {
+					return -1, err
+				}
+			}
+			continue
+		}
+		if last {
+			fd, err := unix.Openat(dirfd, name, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+			_ = unix.Close(dirfd)
+			return fd, err
+		}
+		if st.Mode&unix.S_IFMT != unix.S_IFDIR {
+			_ = unix.Close(dirfd)
+			return -1, fmt.Errorf("%w: %s is not a directory", ErrNotRegular, name)
+		}
+		next, err := unix.Openat(dirfd, name, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+		if err != nil {
+			_ = unix.Close(dirfd)
+			return -1, err
+		}
+		_ = unix.Close(dirfd)
+		dirfd = next
+	}
+	_ = unix.Close(dirfd)
+	return -1, fmt.Errorf("%w", ErrNotRegular)
 }
 
 // OpenRunningExecutable opens the running binary once. On Linux this is

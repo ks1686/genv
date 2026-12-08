@@ -408,6 +408,18 @@ func TestR14HostileSource(t *testing.T) {
 	if _, err := ReadSourceFile(link, MaxSourceBytes); err == nil {
 		t.Fatal("symlink source was read")
 	}
+	// A directory symlink owned by this user must not redirect the read.
+	secretDir := filepath.Join(dir, "secret-dir")
+	mustMkdir(t, secretDir, 0o755)
+	mustWrite(t, filepath.Join(secretDir, "shadow"), []byte("SECRET-BYTES"), 0o644)
+	jump := filepath.Join(dir, "jump")
+	if err := os.Symlink(secretDir, jump); err != nil {
+		t.Fatal(err)
+	}
+	got, err := ReadSourceFile(filepath.Join(jump, "shadow"), MaxSourceBytes)
+	if err == nil || bytes.Contains(got, []byte("SECRET-BYTES")) {
+		t.Fatalf("intermediate symlink was followed: %q %v", got, err)
+	}
 	// Directory.
 	if _, err := ReadSourceFile(dir, MaxSourceBytes); err == nil {
 		t.Fatal("directory source was read")
