@@ -50,6 +50,11 @@ func RunInstall(ctx context.Context, cfg RunConfig) (int, Report) {
 	committed := false
 	defer func() {
 		_ = lock.Release(!committed)
+		// The Darwin lock directory is created before confirmation. A decline
+		// or any other non-commit must not leave that empty directory behind.
+		if !committed && createdLockDir {
+			_ = removeEmptyDir(cfg.Layout, filepath.Dir(cfg.Layout.LockFile), cfg.TrustedUID, cfg.TrustedGID)
+		}
 	}()
 	if afterLock != nil {
 		afterLock()

@@ -353,6 +353,96 @@ func TestR1ForeignSymlinkOwner(t *testing.T) {
 	})
 }
 
+func TestAbsoluteDarwinPathComponents(t *testing.T) {
+	tools := "/Library/PrivilegedHelperTools"
+	support := "/Library/Application Support/genv"
+	if got, want := pathComponents(tools), []string{"Library", "PrivilegedHelperTools"}; !reflectDeepEqual(got, want) {
+		t.Fatalf("tools components %v", got)
+	}
+	if got, want := pathComponents(support), []string{"Library", "Application Support", "genv"}; !reflectDeepEqual(got, want) {
+		t.Fatalf("support components %v", got)
+	}
+	// A Layout.Root fixture passes the production path with the leading slash removed.
+	for _, abs := range []string{tools, support} {
+		rooted := strings.TrimPrefix(abs, "/")
+		if !reflectDeepEqual(pathComponents(abs), pathComponents(rooted)) {
+			t.Fatalf("root form of %s differs: %v vs %v", abs, pathComponents(abs), pathComponents(rooted))
+		}
+	}
+	parent, name := splitParent(tools)
+	if name != "PrivilegedHelperTools" || !reflectDeepEqual(pathComponents(parent), []string{"Library"}) {
+		t.Fatalf("EnsureDir parents of %s: parent %q name %q components %v", tools, parent, name, pathComponents(parent))
+	}
+	parent, name = splitParent(support)
+	if name != "genv" || !reflectDeepEqual(pathComponents(parent), []string{"Library", "Application Support"}) {
+		t.Fatalf("EnsureDir parents of %s: parent %q name %q components %v", support, parent, name, pathComponents(parent))
+	}
+	stTools := unix.Stat_t{Uid: 0, Gid: 0, Mode: unix.S_IFDIR | 0o1755}
+	relax, err := darwinDirRelax("darwin", "PrivilegedHelperTools", pathComponents("/Library"), &stTools)
+	if err != nil || !relax.sticky {
+		t.Fatalf("1755 tools relax %+v err %v", relax, err)
+	}
+	stSupport := unix.Stat_t{Uid: 0, Gid: 80, Mode: unix.S_IFDIR | 0o775}
+	relax, err = darwinDirRelax("darwin", "Application Support", pathComponents("/Library"), &stSupport)
+	if err != nil || !relax.group {
+		t.Fatalf("0775 support relax %+v err %v", relax, err)
+	}
+	// An unnormalized absolute parent is ["", "Library"] and is not the exception.
+	bad, badErr := darwinDirRelax("darwin", "PrivilegedHelperTools", []string{"", "Library"}, &stTools)
+	if badErr == nil && bad.sticky {
+		t.Fatal("empty parent element was treated as Library")
+	}
+}
+
+func TestEnsureDirAbsoluteDarwinPaths(t *testing.T) {
+	origOS, origL, origF := verifyGOOS, lstatAt, fstatFD
+	t.Cleanup(func() { verifyGOOS, lstatAt, fstatFD = origOS, origL, origF })
+	verifyGOOS = "darwin"
+	lstatAt = func(dirfd int, name string, st *unix.Stat_t) error {
+		if err := origL(dirfd, name, st); err != nil {
+			return err
+		}
+		st.Uid = 0
+		st.Gid = 0
+		if name == "Application Support" {
+			st.Gid = 80
+		}
+		return nil
+	}
+	fstatFD = func(fd int, st *unix.Stat_t) error {
+		if err := origF(fd, st); err != nil {
+			return err
+		}
+		st.Uid = 0
+		st.Gid = 0
+		return nil
+	}
+	root := t.TempDir()
+	mustMkdir(t, root, 0o755)
+	mustMkdir(t, filepath.Join(root, "Library"), 0o755)
+	mustMkdir(t, filepath.Join(root, "Library", "PrivilegedHelperTools"), 0o1755)
+	mustMkdir(t, filepath.Join(root, "Library", "Application Support"), 0o775)
+	want := Want{UID: 0, GID: 0, Mode: 0o755, Kind: KindDir, ExactMode: true, ExactGID: true}
+	if _, _, err := EnsureDir(root, "/Library/PrivilegedHelperTools", want); err != nil {
+		t.Fatalf("absolute PrivilegedHelperTools: %v", err)
+	}
+	if _, created, err := EnsureDir(root, "/Library/Application Support/genv", want); err != nil || !created {
+		t.Fatalf("absolute genv dir created %v err %v", created, err)
+	}
+}
+
+func reflectDeepEqual(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
 func TestR1DirectoryOwner(t *testing.T) {
 	uid := uint32(os.Getuid())
 	gid := uint32(os.Getgid())
@@ -847,6 +937,28 @@ func TestR15LockNameMatchesInode(t *testing.T) {
 		t.Fatalf("fresh lock: %v", err)
 	}
 	_ = k.Release(true)
+}
+
+func TestR15LockReplacedInode(t *testing.T) {
+	uid := uint32(os.Getuid())
+	gid := uint32(os.Getgid())
+	dir := t.TempDir()
+	mustMkdir(t, dir, 0o755)
+	d, err := OpenDir(dir, ".", Want{UID: uid, GID: gid, Mode: 0o755, Kind: KindDir, ExactMode: false})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = d.Close() })
+	path := filepath.Join(dir, "held.lock")
+	mustWrite(t, path, []byte("first"), 0o600)
+	beforeFlock = func() {
+		_ = os.Remove(path)
+		mustWrite(t, path, []byte("second"), 0o600)
+	}
+	t.Cleanup(func() { beforeFlock = nil })
+	if _, err := AcquireLock(d, "held.lock", uid); err == nil {
+		t.Fatal("caller locked a replaced inode")
+	}
 }
 
 func TestR15LockSymlinkSwap(t *testing.T) {

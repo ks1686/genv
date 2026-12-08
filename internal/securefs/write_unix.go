@@ -80,7 +80,7 @@ func EnsureDir(root, path string, want Want) (Dir, bool, error) {
 			_ = parent.Close()
 			return Dir{}, false, fmt.Errorf("%w: %s exists and is not a directory", ErrInsecure, name)
 		}
-		relax, rerr := darwinDirRelax(verifyGOOS, name, strings.Split(parentPath, "/"), &st)
+		relax, rerr := darwinDirRelax(verifyGOOS, name, pathComponents(parentPath), &st)
 		if rerr != nil {
 			_ = parent.Close()
 			return Dir{}, false, rerr

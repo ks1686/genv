@@ -308,22 +308,43 @@ func walk(rootfd int, rootPath string, parts []string, want Want, follow bool) (
 	return Handle{}, nil, fmt.Errorf("%w: empty walk", ErrInsecure)
 }
 
+// pathComponents returns the cleaned path elements. A leading slash, a trailing
+// slash, and empty elements from strings.Split are dropped, so "/Library" and
+// "Library" are the same chain. ".." is kept.
+func pathComponents(p string) []string {
+	p = filepath.ToSlash(filepath.Clean(p))
+	if p == "/" || p == "." {
+		return nil
+	}
+	p = strings.Trim(p, "/")
+	if p == "" {
+		return nil
+	}
+	raw := strings.Split(p, "/")
+	out := make([]string, 0, len(raw))
+	for _, part := range raw {
+		if part == "" || part == "." {
+			continue
+		}
+		out = append(out, part)
+	}
+	return out
+}
+
 func partsUnder(root, p string) ([]string, error) {
 	if p == "" || p == "." {
 		return nil, nil
 	}
+	// A production absolute path and the same path under a Layout.Root fixture
+	// must produce the same components. A path that really lives inside root
+	// stays relative to root.
 	if filepath.IsAbs(p) && root != "/" && root != "" {
 		rel, err := filepath.Rel(root, p)
-		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-			return nil, fmt.Errorf("%w: path escapes root", ErrInsecure)
+		if err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			return pathComponents(rel), nil
 		}
-		p = rel
 	}
-	p = strings.TrimPrefix(p, "/")
-	if p == "" || p == "." {
-		return nil, nil
-	}
-	return strings.Split(p, "/"), nil
+	return pathComponents(p), nil
 }
 
 // relativize interprets a symlink target against the walk root.
@@ -333,7 +354,7 @@ func relativize(rootPath, target string) (reset bool, parts []string, err error)
 		if target == "" {
 			return false, nil, fmt.Errorf("%w: empty symlink", ErrInsecure)
 		}
-		return false, strings.Split(target, "/"), nil
+		return false, pathComponents(target), nil
 	}
 	if rootPath == "" {
 		rootPath = "/"
@@ -345,7 +366,7 @@ func relativize(rootPath, target string) (reset bool, parts []string, err error)
 	if rel == "." {
 		return true, nil, nil
 	}
-	return true, strings.Split(rel, string(filepath.Separator)), nil
+	return true, pathComponents(rel), nil
 }
 
 func readlinkat(dirfd int, name string) (string, error) {

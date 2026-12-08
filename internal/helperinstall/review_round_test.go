@@ -73,6 +73,149 @@ func TestM4UninstallUsesExitStatus(t *testing.T) {
 	}
 }
 
+func TestR16DarwinLaunchctlVerbs(t *testing.T) {
+	dir := t.TempDir()
+	uid := uint32(os.Getuid())
+	gid := uint32(os.Getgid())
+	for _, p := range []string{"bin", "Library/LaunchDaemons", "Library/PrivilegedHelperTools", "Library/Application Support", "usr/local", "var/log"} {
+		if err := os.MkdirAll(filepath.Join(dir, p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	unixChmodTree(t, dir)
+	logPath := filepath.Join(dir, "calls")
+	// print exits 0 so uninstall goes on to bootout. The body is not "running".
+	src := `package main
+import ("fmt"; "os"; "strings")
+func main() {
+	f, _ := os.OpenFile(` + "`" + logPath + "`" + `, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0644)
+	if f != nil {
+		fmt.Fprintln(f, strings.Join(os.Args[1:], " "))
+		f.Close()
+	}
+	if len(os.Args) > 1 && os.Args[1] == "print" {
+		fmt.Println("state = not running")
+	}
+}
+`
+	buildGoStub(t, filepath.Join(dir, "bin", "launchctl"), src)
+	layout, err := LayoutFor("darwin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	layout.Root = dir
+	body := []byte(`{"schemaVersion":"1","caller":{"uid":501,"user":"karim"},"tracked":{"enabled":false},"restart":{"mode":"none"}}`)
+	policy := filepath.Join(dir, "policy.json")
+	if err := os.WriteFile(policy, body, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	exe, err := os.CreateTemp(dir, "exe")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := exe.Write([]byte("helper-binary")); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = exe.Close() })
+	sum := sha256.Sum256(body)
+	bsum := sha256.Sum256([]byte("helper-binary"))
+	cfg := RunConfig{
+		Layout:     layout,
+		Host:       stockHost(),
+		Supervisor: NewExecSupervisor("darwin", dir, uid, gid, 2*time.Second, layout.Label),
+		EUID:       0, TrustedUID: uid, TrustedGID: gid, GOOS: "darwin",
+		PolicyPath: policy,
+		PolicyPin:  hex.EncodeToString(sum[:]),
+		BinaryPin:  hex.EncodeToString(bsum[:]),
+		OpenExe: func() (*os.File, error) {
+			_, err := exe.Seek(0, 0)
+			return exe, err
+		},
+	}
+	if code, rep := RunInstall(context.Background(), cfg); code != 0 {
+		t.Fatalf("install %d %+v", code, rep)
+	}
+	if _, scode := RunStatus(context.Background(), cfg); scode != 0 && scode != 4 {
+		t.Fatalf("status %d", scode)
+	}
+	if code, rep := RunUninstall(context.Background(), cfg, false); code != 0 {
+		t.Fatalf("uninstall %d %+v", code, rep)
+	}
+	logged, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sawPrint, sawBootout := false, false
+	for _, line := range strings.Split(string(logged), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) == 0 {
+			continue
+		}
+		switch fields[0] {
+		case "print":
+			sawPrint = true
+		case "bootout":
+			sawBootout = true
+		case "bootstrap", "load", "enable", "kickstart", "start":
+			t.Fatalf("launchctl %s in %q", fields[0], line)
+		default:
+			t.Fatalf("unexpected launchctl verb %q", fields[0])
+		}
+	}
+	if !sawPrint || !sawBootout {
+		t.Fatalf("missing print or bootout:\n%s", logged)
+	}
+}
+
+func TestDarwinDeclineLeavesTree(t *testing.T) {
+	dir := t.TempDir()
+	for _, p := range []string{"Library/LaunchDaemons", "Library/PrivilegedHelperTools", "Library/Application Support", "usr/local"} {
+		if err := os.MkdirAll(filepath.Join(dir, p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	unixChmodTree(t, dir)
+	layout, err := LayoutFor("darwin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	layout.Root = dir
+	body := []byte(`{"schemaVersion":"1","caller":{"uid":501,"user":"karim"},"tracked":{"enabled":false},"restart":{"mode":"none"}}`)
+	policy := filepath.Join(dir, "policy.json")
+	if err := os.WriteFile(policy, body, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	exe, err := os.CreateTemp(dir, "exe")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := exe.Write([]byte("helper-binary")); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = exe.Close() })
+	before := tree(t, dir)
+	uid := uint32(os.Getuid())
+	cfg := RunConfig{
+		Layout: layout, Host: stockHost(), Supervisor: stockMacSup{},
+		EUID: 0, TrustedUID: uid, TrustedGID: uint32(os.Getgid()), GOOS: "darwin",
+		Interactive: true, Stdin: strings.NewReader("n\n"),
+		PolicyPath: policy,
+		OpenExe: func() (*os.File, error) {
+			_, err := exe.Seek(0, 0)
+			return exe, err
+		},
+	}
+	if code, _ := RunInstall(context.Background(), cfg); code != 0 {
+		t.Fatalf("decline = %d", code)
+	}
+	if got := tree(t, dir); got != before {
+		t.Fatalf("decline changed the tree\n got %s\nwant %s", got, before)
+	}
+	if _, err := os.Stat(layout.Path(layout.PolicyDir, "")); !os.IsNotExist(err) {
+		t.Fatal("declined install left the genv directory")
+	}
+}
+
 func TestR16ExecCallLog(t *testing.T) {
 	dir := t.TempDir()
 	uid := uint32(os.Getuid())

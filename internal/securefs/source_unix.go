@@ -8,7 +8,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"strings"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -81,7 +80,7 @@ func openUntrusted(path string) (int, error) {
 	if err != nil {
 		return -1, err
 	}
-	parts := strings.Split(strings.TrimPrefix(abs, "/"), "/")
+	parts := pathComponents(abs)
 	dirfd, err := unix.Open("/", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
 	if err != nil {
 		return -1, err
