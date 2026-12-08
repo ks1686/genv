@@ -65,7 +65,7 @@ func updatesHelperStatusCmd(args []string) int {
 		fs.Usage()
 		return exitUsage
 	}
-	cfg := helperRunConfig()
+	cfg := helperRunConfigFn()
 	st, code := helperinstall.RunStatus(cmdContext(), cfg)
 	if *jsonOut {
 		env := output.Envelope{
@@ -91,7 +91,11 @@ func updatesHelperStatusCmd(args []string) int {
 		fprintf(os.Stderr, "%s: %s\n", iss.Field, iss.Message)
 	}
 	if st.InstalledVersion != "" || st.RunningVersion != "" {
-		fprintf(os.Stdout, "installed: %s\nrunning: %s\n", st.InstalledVersion, st.RunningVersion)
+		installed := st.InstalledVersion
+		if installed == "" {
+			installed = "none"
+		}
+		fprintf(os.Stdout, "installed: %s\nrunning: %s\n", installed, st.RunningVersion)
 	}
 	if st.VersionRelation == "downgrade" || st.VersionRelation == "differs" || (st.BinarySHA256 != "" && !st.BinaryMatchesRunning) {
 		fprintf(os.Stdout, "helper binary differs from this genv (installed %s, running %s); re-run sudo genv updates helper install\n", st.InstalledVersion, st.RunningVersion)
@@ -119,7 +123,7 @@ func updatesHelperInstallCmd(args []string) int {
 		fprintf(os.Stderr, "genv updates helper install: run as root, for example with sudo\n")
 		return exitLogic
 	}
-	cfg := helperRunConfig()
+	cfg := helperRunConfigFn()
 	cfg.PolicyPath = *policy
 	cfg.PolicyPin = *policySum
 	cfg.BinaryPin = *binarySum
@@ -146,7 +150,7 @@ func updatesHelperUninstallCmd(args []string) int {
 		fprintf(os.Stderr, "genv updates helper uninstall: run as root, for example with sudo\n")
 		return exitLogic
 	}
-	cfg := helperRunConfig()
+	cfg := helperRunConfigFn()
 	code, _ := helperinstall.RunUninstall(cmdContext(), cfg, *purge)
 	return code
 }
@@ -182,7 +186,7 @@ func updatesHelperPolicyCmd(args []string) int {
 		fs.Usage()
 		return exitUsage
 	}
-	cfg := helperRunConfig()
+	cfg := helperRunConfigFn()
 	cfg.PolicyPath = file
 	if *jsonOut {
 		return helperPolicyCheckJSON(cfg)
@@ -219,6 +223,10 @@ func helperPolicyCheckJSON(cfg helperinstall.RunConfig) int {
 	}
 	return exitOK
 }
+
+// helperRunConfigFn builds the process config. Tests replace it to point
+// status at a private layout.
+var helperRunConfigFn = helperRunConfig
 
 func helperRunConfig() helperinstall.RunConfig {
 	goos := runtime.GOOS

@@ -269,8 +269,8 @@ func TestDarwinApplicationSupportGroupWrite(t *testing.T) {
 	genvDir := filepath.Join(app, "genv")
 	mustMkdir(t, genvDir, 0o755)
 	want := Want{UID: uid, GID: gid, Mode: 0o755, Kind: KindDir, ExactMode: true, ExactGID: true}
-	if _, err := VerifyChainFrom(root, "Library/Application Support/genv", want); err != nil {
-		t.Fatalf("Application Support 0775: %v", err)
+	if _, err := VerifyChainFrom(root, "Library/Application Support/genv", want); err == nil {
+		t.Fatal("user-owned Application Support 0775 was accepted")
 	}
 	mustChmod(t, app, 0o777)
 	if _, err := VerifyChainFrom(root, "Library/Application Support/genv", want); err == nil {
@@ -281,6 +281,164 @@ func TestDarwinApplicationSupportGroupWrite(t *testing.T) {
 	if _, err := VerifyChainFrom(root, "other", Want{UID: uid, GID: gid, Mode: 0o775, Kind: KindDir, ExactMode: true, ExactGID: true}); err == nil {
 		t.Fatal("unrelated group-writable directory was accepted")
 	}
+}
+
+func TestR1ForeignSymlinkOwner(t *testing.T) {
+	uid := uint32(os.Getuid())
+	gid := uint32(os.Getgid())
+	orig := lstatAt
+	t.Cleanup(func() { lstatAt = orig })
+	foreign := map[string]bool{}
+	lstatAt = func(dirfd int, name string, st *unix.Stat_t) error {
+		if err := orig(dirfd, name, st); err != nil {
+			return err
+		}
+		if foreign[name] && st.Mode&unix.S_IFMT == unix.S_IFLNK {
+			st.Uid = uid + 1
+		}
+		return nil
+	}
+	want := Want{UID: uid, GID: gid, Mode: 0o644, Kind: KindFile, ExactMode: true, ExactGID: true}
+
+	t.Run("middle", func(t *testing.T) {
+		foreign = map[string]bool{"mid": true}
+		root := foreignLinkRoot(t)
+		dest := filepath.Join(root, "dest")
+		mustMkdir(t, dest, 0o755)
+		mustWrite(t, filepath.Join(dest, "file"), []byte("x"), 0o644)
+		if err := os.Symlink("dest", filepath.Join(root, "mid")); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := VerifyChainFrom(root, "mid/file", want); err == nil {
+			t.Fatal("foreign-owned middle symlink was accepted")
+		}
+	})
+	t.Run("final", func(t *testing.T) {
+		foreign = map[string]bool{"link": true}
+		root := foreignLinkRoot(t)
+		mustWrite(t, filepath.Join(root, "file"), []byte("x"), 0o644)
+		if err := os.Symlink("file", filepath.Join(root, "link")); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := VerifyChainFrom(root, "link", want); err == nil {
+			t.Fatal("foreign-owned final symlink was accepted")
+		}
+	})
+	t.Run("inside resolved target", func(t *testing.T) {
+		foreign = map[string]bool{"inner": true}
+		root := foreignLinkRoot(t)
+		nest := filepath.Join(root, "nest")
+		mustMkdir(t, nest, 0o755)
+		mustWrite(t, filepath.Join(nest, "file"), []byte("x"), 0o644)
+		if err := os.Symlink("file", filepath.Join(nest, "inner")); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink("nest", filepath.Join(root, "top")); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := VerifyChainFrom(root, "top/inner", want); err == nil {
+			t.Fatal("foreign-owned symlink inside a resolved target was accepted")
+		}
+	})
+	t.Run("same owner accepted", func(t *testing.T) {
+		foreign = map[string]bool{}
+		root := foreignLinkRoot(t)
+		mustWrite(t, filepath.Join(root, "file"), []byte("x"), 0o644)
+		if err := os.Symlink("file", filepath.Join(root, "link")); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := VerifyChainFrom(root, "link", want); err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
+func foreignLinkRoot(t *testing.T) string {
+	t.Helper()
+	root := t.TempDir()
+	mustMkdir(t, root, 0o755)
+	return root
+}
+
+func TestApplicationSupportException(t *testing.T) {
+	origOS, origL, origF := verifyGOOS, lstatAt, fstatFD
+	t.Cleanup(func() {
+		verifyGOOS, lstatAt, fstatFD = origOS, origL, origF
+	})
+	appGID := uint32(80)
+	lstatAt = func(dirfd int, name string, st *unix.Stat_t) error {
+		if err := origL(dirfd, name, st); err != nil {
+			return err
+		}
+		st.Uid = 0
+		st.Gid = 0
+		if name == "Application Support" {
+			st.Gid = appGID
+		}
+		return nil
+	}
+	fstatFD = func(fd int, st *unix.Stat_t) error {
+		if err := origF(fd, st); err != nil {
+			return err
+		}
+		st.Uid = 0
+		st.Gid = 0
+		return nil
+	}
+	want := Want{UID: 0, GID: 0, Mode: 0o755, Kind: KindDir, ExactMode: true, ExactGID: true}
+
+	t.Run("linux same mode rejected", func(t *testing.T) {
+		verifyGOOS = "linux"
+		appGID = 80
+		root := appSupportTree(t, "Library", "Application Support", 0o755)
+		if _, err := VerifyChainFrom(root, "Library/Application Support/genv", want); err == nil {
+			t.Fatal("linux accepted group-writable Application Support")
+		}
+	})
+	t.Run("different group rejected", func(t *testing.T) {
+		verifyGOOS = "darwin"
+		appGID = 81
+		root := appSupportTree(t, "Library", "Application Support", 0o755)
+		if _, err := VerifyChainFrom(root, "Library/Application Support/genv", want); err == nil {
+			t.Fatal("Application Support with a non-admin group was accepted")
+		}
+	})
+	t.Run("different path rejected", func(t *testing.T) {
+		verifyGOOS = "darwin"
+		appGID = 80
+		root := appSupportTree(t, "Library", "Other", 0o755)
+		if _, err := VerifyChainFrom(root, "Library/Other/genv", want); err == nil {
+			t.Fatal("a different 0775 path was accepted")
+		}
+	})
+	t.Run("group writable genv rejected", func(t *testing.T) {
+		verifyGOOS = "darwin"
+		appGID = 80
+		root := appSupportTree(t, "Library", "Application Support", 0o775)
+		if _, err := VerifyChainFrom(root, "Library/Application Support/genv", want); err == nil {
+			t.Fatal("group-writable genv directory was accepted")
+		}
+	})
+	t.Run("exact macos accepted", func(t *testing.T) {
+		verifyGOOS = "darwin"
+		appGID = 80
+		root := appSupportTree(t, "Library", "Application Support", 0o755)
+		if _, err := VerifyChainFrom(root, "Library/Application Support/genv", want); err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
+func appSupportTree(t *testing.T, parent, app string, genvMode os.FileMode) string {
+	t.Helper()
+	root := t.TempDir()
+	mustMkdir(t, root, 0o755)
+	dir := filepath.Join(root, parent)
+	mustMkdir(t, dir, 0o755)
+	appDir := filepath.Join(dir, app)
+	mustMkdir(t, appDir, 0o775)
+	mustMkdir(t, filepath.Join(appDir, "genv"), genvMode)
+	return root
 }
 
 func TestR1OwnerMismatch(t *testing.T) {
@@ -513,7 +671,6 @@ func TestR15Lock(t *testing.T) {
 	if _, err := AcquireLock(d, "fifo.lock", uid); err == nil {
 		t.Fatal("fifo lock was acquired")
 	}
-
 	k, err := AcquireLock(d, "install.lock", uid)
 	if err != nil {
 		t.Fatal(err)
@@ -535,6 +692,38 @@ func TestR15Lock(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, "install.lock.bak")); err != nil {
 		t.Fatal("original lock inode should still exist under the new name")
+	}
+}
+
+func TestR15LockFIFOSwap(t *testing.T) {
+	uid := uint32(os.Getuid())
+	gid := uint32(os.Getgid())
+	dir := t.TempDir()
+	mustMkdir(t, dir, 0o755)
+	d, err := OpenDir(dir, ".", Want{UID: uid, GID: gid, Mode: 0o755, Kind: KindDir, ExactMode: false})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = d.Close() })
+	swapped := filepath.Join(dir, "swap.lock")
+	mustWrite(t, swapped, []byte("lock"), 0o600)
+	beforeLockOpen = func() {
+		_ = os.Remove(swapped)
+		_ = unix.Mkfifo(swapped, 0o644)
+	}
+	t.Cleanup(func() { beforeLockOpen = nil })
+	done := make(chan error, 1)
+	go func() {
+		_, err := AcquireLock(d, "swap.lock", uid)
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("swapped FIFO lock was acquired")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("AcquireLock blocked on a swapped FIFO")
 	}
 }
 

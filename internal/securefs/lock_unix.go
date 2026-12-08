@@ -8,6 +8,10 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+// beforeLockOpen, when set, runs after the name is seen and before it is
+// opened. Tests use it to swap in a FIFO.
+var beforeLockOpen func()
+
 // AcquireLock opens name in dir. A symlink, fifo, device or foreign-owned
 // file is refused. The lock never waits.
 func AcquireLock(dir Dir, name string, uid uint32) (*Lock, error) {
@@ -39,9 +43,27 @@ func AcquireLock(dir Dir, name string, uid uint32) (*Lock, error) {
 		if st.Uid != uid || st.Mode&0o7777 != 0o600 {
 			return nil, fmt.Errorf("%w: lock %s", ErrInsecure, name)
 		}
-		fd, err = unix.Openat(dir.fd, name, unix.O_RDWR|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+		if beforeLockOpen != nil {
+			beforeLockOpen()
+		}
+		// O_NONBLOCK so a FIFO swapped in after the check cannot block.
+		// O_RDONLY blocks on a FIFO unless O_NONBLOCK is set. O_RDWR does not
+		// block on Linux, which would hide a missing O_NONBLOCK.
+		fd, err = unix.Openat(dir.fd, name, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
 		if err != nil {
 			return nil, err
+		}
+		if err := unix.Fstat(fd, &st); err != nil {
+			_ = unix.Close(fd)
+			return nil, err
+		}
+		if st.Mode&unix.S_IFMT != unix.S_IFREG {
+			_ = unix.Close(fd)
+			return nil, fmt.Errorf("%w: lock %s", ErrNotRegular, name)
+		}
+		if st.Uid != uid || st.Mode&0o7777 != 0o600 {
+			_ = unix.Close(fd)
+			return nil, fmt.Errorf("%w: lock %s", ErrInsecure, name)
 		}
 		acl, aerr := hasACL(fd)
 		if aerr != nil || acl {

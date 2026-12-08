@@ -19,6 +19,20 @@ const maxSymlinkHops = 8
 // re-check. Tests use it to swap a symlink target.
 var BetweenWalks func()
 
+// verifyGOOS is the OS the path rules use. Tests set it to check the
+// macOS Application Support exception without a Darwin host.
+var verifyGOOS = runtime.GOOS
+
+// lstatAt is Fstatat with AT_SYMLINK_NOFOLLOW. Tests replace it to present
+// an owner the host cannot chown to.
+var lstatAt = func(dirfd int, name string, st *unix.Stat_t) error {
+	return unix.Fstatat(dirfd, name, st, unix.AT_SYMLINK_NOFOLLOW)
+}
+
+// fstatFD is Fstat of an already-open descriptor. Tests replace it together
+// with lstatAt so a presented owner stays consistent after the file is opened.
+var fstatFD = unix.Fstat
+
 // VerifyChain walks an absolute path from "/".
 func VerifyChain(path string, want Want) (Handle, error) {
 	return VerifyChainFrom("/", path, want)
@@ -138,7 +152,7 @@ func walk(rootfd int, rootPath string, parts []string, want Want, follow bool) (
 	for i := 0; i <= len(parts); i++ {
 		if i == len(parts) {
 			st := &unix.Stat_t{}
-			if err := unix.Fstat(dirfd, st); err != nil {
+			if err := fstatFD(dirfd, st); err != nil {
 				_ = unix.Close(dirfd)
 				return Handle{}, nil, err
 			}
@@ -172,7 +186,7 @@ func walk(rootfd int, rootPath string, parts []string, want Want, follow bool) (
 			continue
 		}
 		var st unix.Stat_t
-		if err := unix.Fstatat(dirfd, name, &st, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+		if err := lstatAt(dirfd, name, &st); err != nil {
 			_ = unix.Close(dirfd)
 			return Handle{}, nil, err
 		}
@@ -234,7 +248,7 @@ func walk(rootfd int, rootPath string, parts []string, want Want, follow bool) (
 				_ = unix.Close(dirfd)
 				return Handle{}, nil, fmt.Errorf("%w: %s is not a directory", ErrInsecure, name)
 			}
-			allowGroup := darwinAppSupport(name, resolved, modeOf(&st))
+			allowGroup := darwinAppSupport(verifyGOOS, name, resolved, &st)
 			if err := checkIntermediateStat(&st, want, allowGroup); err != nil {
 				_ = unix.Close(dirfd)
 				return Handle{}, nil, err
@@ -269,7 +283,7 @@ func walk(rootfd int, rootPath string, parts []string, want Want, follow bool) (
 		}
 		_ = unix.Close(dirfd)
 		var st2 unix.Stat_t
-		if err := unix.Fstat(fd, &st2); err != nil {
+		if err := fstatFD(fd, &st2); err != nil {
 			_ = unix.Close(fd)
 			return Handle{}, nil, err
 		}
@@ -341,7 +355,7 @@ func readlinkat(dirfd int, name string) (string, error) {
 
 func checkIntermediateFD(fd int, want Want, allowGroup bool) error {
 	var st unix.Stat_t
-	if err := unix.Fstat(fd, &st); err != nil {
+	if err := fstatFD(fd, &st); err != nil {
 		return err
 	}
 	if err := checkIntermediateStat(&st, want, allowGroup); err != nil {
@@ -370,16 +384,23 @@ func checkIntermediateStat(st *unix.Stat_t, want Want, allowGroup bool) error {
 	return nil
 }
 
-// darwinAppSupport is the one pre-existing directory the signed-off macOS
-// layout has to cross. /Library/Application Support is root:admin mode 0775
-// on current macOS, so a blanket group-write rejection makes the policy
-// directory impossible to create. The exception is that exact path and mode:
-// owner must still match, world write and special bits stay rejected, and the
-// genv directory we create under it is still exact 0755.
-func darwinAppSupport(name string, parents []string, mode uint32) bool {
+// darwinAppSupport is the one pre-existing directory the macOS layout has to
+// cross. /Library/Application Support is root:admin (gid 80) mode 0775 on
+// current macOS. The exception is that exact path, owner, group and mode.
+// It is Darwin only. The genv directory created under it is not included:
+// that directory still has to be root-owned and mode 0755.
+func darwinAppSupport(goos, name string, parents []string, st *unix.Stat_t) bool {
+	if goos != "darwin" {
+		return false
+	}
 	if name != "Application Support" || len(parents) != 1 || parents[0] != "Library" {
 		return false
 	}
+	if st.Uid != 0 || st.Gid != 80 {
+		return false
+	}
+	mode := modeOf(st)
+	// 0775 has no setgid or sticky bit. Any other mode, including 02775, is refused.
 	return mode&0o7777 == 0o775
 }
 
@@ -410,7 +431,7 @@ func checkFinalStat(st *unix.Stat_t, want Want) error {
 func checkFinalFD(fd int, st *unix.Stat_t, want Want) error {
 	if st == nil {
 		st = &unix.Stat_t{}
-		if err := unix.Fstat(fd, st); err != nil {
+		if err := fstatFD(fd, st); err != nil {
 			return err
 		}
 	}
