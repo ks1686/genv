@@ -14,8 +14,8 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// SourceTimeout bounds an untrusted policy read.
-var SourceTimeout = 5 * time.Second
+// sourceTimeout bounds an untrusted policy read.
+var sourceTimeout = 5 * time.Second
 
 // sourceReadHook, when set, runs at the start of each read iteration.
 // Tests use it to grow a file after the size check.
@@ -28,7 +28,7 @@ var sourceReadHook func()
 // the install verifier. The final component must be a regular file. The cap
 // counts bytes read, not the size reported by stat.
 func ReadSourceFile(path string, max int64) ([]byte, error) {
-	deadline := time.Now().Add(SourceTimeout)
+	deadline := time.Now().Add(sourceTimeout)
 	fd, err := openUntrusted(path)
 	if err != nil {
 		return nil, err

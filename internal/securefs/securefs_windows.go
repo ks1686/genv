@@ -8,11 +8,11 @@ import (
 	"time"
 )
 
-// SourceTimeout is unused on Windows. The helper is not supported here.
-var SourceTimeout = 5 * time.Second
+// sourceTimeout is unused on Windows. The helper is not supported here.
+var sourceTimeout = 5 * time.Second
 
-// BetweenWalks is unused on Windows.
-var BetweenWalks func()
+// betweenWalks is unused on Windows.
+var betweenWalks func()
 
 func VerifyChain(path string, want Want) (Handle, error) {
 	return Handle{}, ErrUnsupported
@@ -60,7 +60,7 @@ func (d Dir) Names() ([]string, error) { return nil, ErrUnsupported }
 
 func (d Dir) SweepTemps(base string) (int, error) { return 0, ErrUnsupported }
 
-func SetFault(f *Fault) func() { return func() {} }
+func setFault(f *Fault) func() { return func() {} }
 
 func AcquireLock(dir Dir, name string, uid uint32) (*Lock, error) {
 	return nil, ErrUnsupported

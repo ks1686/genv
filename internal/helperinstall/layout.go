@@ -22,7 +22,10 @@ type Layout struct {
 	RuntimeDir string
 	SocketName string
 	LockFile   string
-	AuditLog   string
+	// CreatedFile is the manifest of directories this install created.
+	// Uninstall removes a directory only when it is listed there and empty.
+	CreatedFile string
+	AuditLog    string
 }
 
 // LayoutFor returns the production layout for linux or darwin.
@@ -30,33 +33,38 @@ func LayoutFor(goos string) (Layout, error) {
 	switch goos {
 	case "linux":
 		return Layout{
-			OS:         "linux",
-			PolicyDir:  "/etc/genv",
-			PolicyFile: "updates-policy.json",
-			BinaryDir:  "/usr/local/libexec",
-			BinaryFile: "genv-updates-helper",
-			UnitDir:    "/etc/systemd/system",
-			UnitFile:   "genv-updates-helper.service",
-			Label:      "genv-updates-helper.service",
-			RuntimeDir: "/run/genv-updates-helper",
-			SocketName: "sock",
-			LockFile:   "/run/genv-updates-helper.lock",
-			AuditLog:   "/var/log/genv/updates-helper.jsonl",
+			OS:          "linux",
+			PolicyDir:   "/etc/genv",
+			PolicyFile:  "updates-policy.json",
+			BinaryDir:   "/usr/local/libexec",
+			BinaryFile:  "genv-updates-helper",
+			UnitDir:     "/etc/systemd/system",
+			UnitFile:    "genv-updates-helper.service",
+			Label:       "genv-updates-helper.service",
+			RuntimeDir:  "/run/genv-updates-helper",
+			SocketName:  "sock",
+			LockFile:    "/run/genv-updates-helper.lock",
+			CreatedFile: "created-dirs",
+			AuditLog:    "/var/log/genv/updates-helper.jsonl",
 		}, nil
 	case "darwin":
+		// The lock and the PR 2 socket directory live under the root-owned
+		// genv directory. /private/var/run is group-writable on stock macOS,
+		// so the helper does not use it.
 		return Layout{
-			OS:         "darwin",
-			PolicyDir:  "/Library/Application Support/genv",
-			PolicyFile: "updates-policy.json",
-			BinaryDir:  "/Library/PrivilegedHelperTools",
-			BinaryFile: "genv-updates-helper",
-			UnitDir:    "/Library/LaunchDaemons",
-			UnitFile:   "genv.updates-helper.plist",
-			Label:      "genv.updates-helper",
-			RuntimeDir: "/var/run/genv-updates-helper",
-			SocketName: "sock",
-			LockFile:   "/var/run/genv-updates-helper.lock",
-			AuditLog:   "/var/log/genv/updates-helper.jsonl",
+			OS:          "darwin",
+			PolicyDir:   "/Library/Application Support/genv",
+			PolicyFile:  "updates-policy.json",
+			BinaryDir:   "/Library/PrivilegedHelperTools",
+			BinaryFile:  "genv-updates-helper",
+			UnitDir:     "/Library/LaunchDaemons",
+			UnitFile:    "genv.updates-helper.plist",
+			Label:       "genv.updates-helper",
+			RuntimeDir:  "/Library/Application Support/genv/run",
+			SocketName:  "sock",
+			LockFile:    "/Library/Application Support/genv/updates-helper.lock",
+			CreatedFile: "created-dirs",
+			AuditLog:    "/var/log/genv/updates-helper.jsonl",
 		}, nil
 	default:
 		return Layout{}, fmt.Errorf("helper install is not supported on %s", goos)

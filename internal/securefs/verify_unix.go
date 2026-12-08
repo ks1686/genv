@@ -15,9 +15,9 @@ import (
 
 const maxSymlinkHops = 8
 
-// BetweenWalks, when set, runs after the resolving walk and before the
+// betweenWalks, when set, runs after the resolving walk and before the
 // re-check. Tests use it to swap a symlink target.
-var BetweenWalks func()
+var betweenWalks func()
 
 // verifyGOOS is the OS the path rules use. Tests set it to check the
 // macOS Application Support exception without a Darwin host.
@@ -58,8 +58,8 @@ func VerifyChainFrom(root, path string, want Want) (Handle, error) {
 	if err != nil {
 		return Handle{}, err
 	}
-	if BetweenWalks != nil {
-		BetweenWalks()
+	if betweenWalks != nil {
+		betweenWalks()
 	}
 	h2, _, err := walk(rootfd, root, parts, want, true)
 	if err != nil {
@@ -141,7 +141,7 @@ func walk(rootfd int, rootPath string, parts []string, want Want, follow bool) (
 		return Handle{}, nil, err
 	}
 	if len(parts) > 0 {
-		if err := checkIntermediateFD(dirfd, want, false); err != nil {
+		if err := checkIntermediateFD(dirfd, want, dirRelax{}); err != nil {
 			_ = unix.Close(dirfd)
 			return Handle{}, nil, err
 		}
@@ -156,7 +156,7 @@ func walk(rootfd int, rootPath string, parts []string, want Want, follow bool) (
 				_ = unix.Close(dirfd)
 				return Handle{}, nil, err
 			}
-			if err := checkFinalFD(dirfd, st, want); err != nil {
+			if err := checkFinalFD(dirfd, st, want, dirRelax{}); err != nil {
 				_ = unix.Close(dirfd)
 				return Handle{}, nil, err
 			}
@@ -173,7 +173,7 @@ func walk(rootfd int, rootPath string, parts []string, want Want, follow bool) (
 				_ = unix.Close(dirfd)
 				return Handle{}, nil, err
 			}
-			if err := checkIntermediateFD(pfd, want, false); err != nil {
+			if err := checkIntermediateFD(pfd, want, dirRelax{}); err != nil {
 				_ = unix.Close(pfd)
 				_ = unix.Close(dirfd)
 				return Handle{}, nil, err
@@ -234,7 +234,7 @@ func walk(rootfd int, rootPath string, parts []string, want Want, follow bool) (
 				if err != nil {
 					return Handle{}, nil, err
 				}
-				if err := checkIntermediateFD(dirfd, want, false); err != nil {
+				if err := checkIntermediateFD(dirfd, want, dirRelax{}); err != nil {
 					_ = unix.Close(dirfd)
 					return Handle{}, nil, err
 				}
@@ -248,8 +248,12 @@ func walk(rootfd int, rootPath string, parts []string, want Want, follow bool) (
 				_ = unix.Close(dirfd)
 				return Handle{}, nil, fmt.Errorf("%w: %s is not a directory", ErrInsecure, name)
 			}
-			allowGroup := darwinAppSupport(verifyGOOS, name, resolved, &st)
-			if err := checkIntermediateStat(&st, want, allowGroup); err != nil {
+			relax, err := darwinDirRelax(verifyGOOS, name, resolved, &st)
+			if err != nil {
+				_ = unix.Close(dirfd)
+				return Handle{}, nil, err
+			}
+			if err := checkIntermediateStat(&st, want, relax); err != nil {
 				_ = unix.Close(dirfd)
 				return Handle{}, nil, err
 			}
@@ -258,7 +262,7 @@ func walk(rootfd int, rootPath string, parts []string, want Want, follow bool) (
 				_ = unix.Close(dirfd)
 				return Handle{}, nil, err
 			}
-			if err := checkIntermediateFD(next, want, allowGroup); err != nil {
+			if err := checkIntermediateFD(next, want, relax); err != nil {
 				_ = unix.Close(next)
 				_ = unix.Close(dirfd)
 				return Handle{}, nil, err
@@ -268,7 +272,12 @@ func walk(rootfd int, rootPath string, parts []string, want Want, follow bool) (
 			resolved = append(resolved, name)
 			continue
 		}
-		if err := checkFinalStat(&st, want); err != nil {
+		relax, err := darwinDirRelax(verifyGOOS, name, resolved, &st)
+		if err != nil {
+			_ = unix.Close(dirfd)
+			return Handle{}, nil, err
+		}
+		if err := checkFinalStat(&st, want, relax); err != nil {
 			_ = unix.Close(dirfd)
 			return Handle{}, nil, err
 		}
@@ -287,7 +296,7 @@ func walk(rootfd int, rootPath string, parts []string, want Want, follow bool) (
 			_ = unix.Close(fd)
 			return Handle{}, nil, err
 		}
-		if err := checkFinalFD(fd, &st2, want); err != nil {
+		if err := checkFinalFD(fd, &st2, want, relax); err != nil {
 			_ = unix.Close(fd)
 			return Handle{}, nil, err
 		}
@@ -353,12 +362,12 @@ func readlinkat(dirfd int, name string) (string, error) {
 	}
 }
 
-func checkIntermediateFD(fd int, want Want, allowGroup bool) error {
+func checkIntermediateFD(fd int, want Want, relax dirRelax) error {
 	var st unix.Stat_t
 	if err := fstatFD(fd, &st); err != nil {
 		return err
 	}
-	if err := checkIntermediateStat(&st, want, allowGroup); err != nil {
+	if err := checkIntermediateStat(&st, want, relax); err != nil {
 		return err
 	}
 	ok, err := hasACL(fd)
@@ -371,40 +380,73 @@ func checkIntermediateFD(fd int, want Want, allowGroup bool) error {
 	return nil
 }
 
-func checkIntermediateStat(st *unix.Stat_t, want Want, allowGroup bool) error {
+func checkIntermediateStat(st *unix.Stat_t, want Want, relax dirRelax) error {
 	if st.Mode&unix.S_IFMT != unix.S_IFDIR {
 		return fmt.Errorf("%w: not a directory", ErrInsecure)
 	}
 	if !componentOwnerOK(st.Uid, want.UID) {
 		return fmt.Errorf("%w: directory owner", ErrInsecure)
 	}
-	if err := modeBits(modeOf(st), false, 0, allowGroup); err != nil {
+	if err := modeBits(modeOf(st), false, 0, relax); err != nil {
 		return err
 	}
 	return nil
 }
 
-// darwinAppSupport is the one pre-existing directory the macOS layout has to
-// cross. /Library/Application Support is root:admin (gid 80) mode 0775 on
-// current macOS. The exception is that exact path, owner, group and mode.
-// It is Darwin only. The genv directory created under it is not included:
-// that directory still has to be root-owned and mode 0755.
-func darwinAppSupport(goos, name string, parents []string, st *unix.Stat_t) bool {
-	if goos != "darwin" {
-		return false
-	}
-	if name != "Application Support" || len(parents) != 1 || parents[0] != "Library" {
-		return false
-	}
-	if st.Uid != 0 || st.Gid != 80 {
-		return false
-	}
-	mode := modeOf(st)
-	// 0775 has no setgid or sticky bit. Any other mode, including 02775, is refused.
-	return mode&0o7777 == 0o775
+// dirRelax records a Darwin stock-directory exception. Zero means the
+// generic rules.
+type dirRelax struct {
+	group  bool
+	sticky bool
 }
 
-func checkFinalStat(st *unix.Stat_t, want Want) error {
+// darwinDirRelax accepts two stock macOS directories and nothing else.
+// Application Support is root:admin (gid 80), mode 0755 or 0775.
+// PrivilegedHelperTools is root:wheel (gid 0), mode 0755 or 1755.
+// Any other owner, group, mode, path, or OS is not an exception.
+func darwinDirRelax(goos, name string, parents []string, st *unix.Stat_t) (dirRelax, error) {
+	if len(parents) != 1 || parents[0] != "Library" {
+		return dirRelax{}, nil
+	}
+	if name != "Application Support" && name != "PrivilegedHelperTools" {
+		return dirRelax{}, nil
+	}
+	if goos != "darwin" {
+		return dirRelax{}, nil
+	}
+	if st.Uid != 0 {
+		return dirRelax{}, fmt.Errorf("%w: %s owner", ErrInsecure, name)
+	}
+	mode := modeOf(st) & 0o7777
+	switch name {
+	case "Application Support":
+		if st.Gid != 80 {
+			return dirRelax{}, fmt.Errorf("%w: %s group", ErrInsecure, name)
+		}
+		switch mode {
+		case 0o755:
+			return dirRelax{}, nil
+		case 0o775:
+			return dirRelax{group: true}, nil
+		default:
+			return dirRelax{}, fmt.Errorf("%w: %s mode", ErrInsecure, name)
+		}
+	default:
+		if st.Gid != 0 {
+			return dirRelax{}, fmt.Errorf("%w: %s group", ErrInsecure, name)
+		}
+		switch mode {
+		case 0o755:
+			return dirRelax{}, nil
+		case 0o1755:
+			return dirRelax{sticky: true}, nil
+		default:
+			return dirRelax{}, fmt.Errorf("%w: %s mode", ErrInsecure, name)
+		}
+	}
+}
+
+func checkFinalStat(st *unix.Stat_t, want Want, relax dirRelax) error {
 	switch want.Kind {
 	case KindDir:
 		if st.Mode&unix.S_IFMT != unix.S_IFDIR {
@@ -425,17 +467,17 @@ func checkFinalStat(st *unix.Stat_t, want Want) error {
 	if want.ExactGID && st.Gid != want.GID {
 		return fmt.Errorf("%w: group", ErrInsecure)
 	}
-	return modeBits(modeOf(st), want.ExactMode, want.Mode, false)
+	return modeBits(modeOf(st), want.ExactMode, want.Mode, relax)
 }
 
-func checkFinalFD(fd int, st *unix.Stat_t, want Want) error {
+func checkFinalFD(fd int, st *unix.Stat_t, want Want, relax dirRelax) error {
 	if st == nil {
 		st = &unix.Stat_t{}
 		if err := fstatFD(fd, st); err != nil {
 			return err
 		}
 	}
-	if err := checkFinalStat(st, want); err != nil {
+	if err := checkFinalStat(st, want, relax); err != nil {
 		return err
 	}
 	ok, err := hasACL(fd)
@@ -448,16 +490,26 @@ func checkFinalFD(fd int, st *unix.Stat_t, want Want) error {
 	return nil
 }
 
-func modeBits(mode uint32, exact bool, want os.FileMode, allowGroup bool) error {
+func modeBits(mode uint32, exact bool, want os.FileMode, relax dirRelax) error {
 	perm := mode & 0o7777
-	if perm&0o002 != 0 || (perm&0o020 != 0 && !allowGroup) {
+	if perm&0o002 != 0 || (perm&0o020 != 0 && !relax.group) {
 		return fmt.Errorf("%w: group or world writable", ErrInsecure)
 	}
-	if perm&0o7000 != 0 {
+	special := perm & 0o7000
+	if relax.sticky {
+		special &^= 0o1000
+	}
+	if special != 0 {
 		return fmt.Errorf("%w: special mode bit", ErrInsecure)
 	}
-	if exact && os.FileMode(perm) != want.Perm() {
-		return fmt.Errorf("%w: mode %o", ErrInsecure, perm)
+	if exact {
+		got := perm
+		if relax.sticky {
+			got &^= 0o1000
+		}
+		if os.FileMode(got) != want.Perm() {
+			return fmt.Errorf("%w: mode %o", ErrInsecure, perm)
+		}
 	}
 	return nil
 }

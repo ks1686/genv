@@ -1,0 +1,19 @@
+[Unit]
+Description=genv privileged update helper
+Documentation=https://github.com/ks1686/genv/issues/248
+ConditionPathExists=/etc/genv/updates-policy.json
+
+[Service]
+Type=simple
+User=root
+ExecStart=/usr/local/libexec/genv-updates-helper updates helper serve --policy /etc/genv/updates-policy.json
+UMask=0177
+RuntimeDirectory=genv-updates-helper
+RuntimeDirectoryMode=0755
+PrivateTmp=yes
+Environment=PATH=/usr/sbin:/usr/bin:/sbin:/bin
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

@@ -212,11 +212,11 @@ func TestR1SymlinkSwappedBeforeRecheck(t *testing.T) {
 	if err := os.Symlink("one", filepath.Join(dir, "swap")); err != nil {
 		t.Fatal(err)
 	}
-	BetweenWalks = func() {
+	betweenWalks = func() {
 		_ = os.Remove(filepath.Join(dir, "swap"))
 		_ = os.Symlink("two", filepath.Join(dir, "swap"))
 	}
-	t.Cleanup(func() { BetweenWalks = nil })
+	t.Cleanup(func() { betweenWalks = nil })
 	want := Want{UID: uid, GID: gid, Mode: 0o644, Kind: KindFile, ExactMode: true, ExactGID: true}
 	_, err := VerifyChainFrom(dir, "swap", want)
 	if err == nil {
@@ -353,6 +353,31 @@ func TestR1ForeignSymlinkOwner(t *testing.T) {
 	})
 }
 
+func TestR1DirectoryOwner(t *testing.T) {
+	uid := uint32(os.Getuid())
+	gid := uint32(os.Getgid())
+	orig := lstatAt
+	t.Cleanup(func() { lstatAt = orig })
+	lstatAt = func(dirfd int, name string, st *unix.Stat_t) error {
+		if err := orig(dirfd, name, st); err != nil {
+			return err
+		}
+		if name == "mid" && st.Mode&unix.S_IFMT == unix.S_IFDIR {
+			st.Uid = uid + 1
+		}
+		return nil
+	}
+	root := t.TempDir()
+	mustMkdir(t, root, 0o755)
+	mid := filepath.Join(root, "mid")
+	mustMkdir(t, mid, 0o755)
+	mustWrite(t, filepath.Join(mid, "file"), []byte("x"), 0o644)
+	want := Want{UID: uid, GID: gid, Mode: 0o644, Kind: KindFile, ExactMode: true, ExactGID: true}
+	if _, err := VerifyChainFrom(root, "mid/file", want); err == nil {
+		t.Fatal("directory owned by another user was accepted")
+	}
+}
+
 func foreignLinkRoot(t *testing.T) string {
 	t.Helper()
 	root := t.TempDir()
@@ -366,6 +391,8 @@ func TestApplicationSupportException(t *testing.T) {
 		verifyGOOS, lstatAt, fstatFD = origOS, origL, origF
 	})
 	appGID := uint32(80)
+	toolsGID := uint32(0)
+	ownerUID := uint32(0)
 	lstatAt = func(dirfd int, name string, st *unix.Stat_t) error {
 		if err := origL(dirfd, name, st); err != nil {
 			return err
@@ -373,7 +400,11 @@ func TestApplicationSupportException(t *testing.T) {
 		st.Uid = 0
 		st.Gid = 0
 		if name == "Application Support" {
+			st.Uid = ownerUID
 			st.Gid = appGID
+		}
+		if name == "PrivilegedHelperTools" {
+			st.Gid = toolsGID
 		}
 		return nil
 	}
@@ -422,11 +453,77 @@ func TestApplicationSupportException(t *testing.T) {
 	t.Run("exact macos accepted", func(t *testing.T) {
 		verifyGOOS = "darwin"
 		appGID = 80
+		ownerUID = 0
 		root := appSupportTree(t, "Library", "Application Support", 0o755)
 		if _, err := VerifyChainFrom(root, "Library/Application Support/genv", want); err != nil {
 			t.Fatal(err)
 		}
 	})
+	t.Run("application support 0755 accepted", func(t *testing.T) {
+		verifyGOOS = "darwin"
+		appGID = 80
+		ownerUID = 0
+		root := appSupportTree(t, "Library", "Application Support", 0o755)
+		mustChmod(t, filepath.Join(root, "Library", "Application Support"), 0o755)
+		if _, err := VerifyChainFrom(root, "Library/Application Support/genv", want); err != nil {
+			t.Fatal(err)
+		}
+	})
+	t.Run("wrong owner rejected", func(t *testing.T) {
+		verifyGOOS = "darwin"
+		appGID = 80
+		ownerUID = 5
+		root := appSupportTree(t, "Library", "Application Support", 0o755)
+		if _, err := VerifyChainFrom(root, "Library/Application Support/genv", want); err == nil {
+			t.Fatal("non-root Application Support was accepted")
+		}
+	})
+	t.Run("privileged helper tools 1755 accepted", func(t *testing.T) {
+		verifyGOOS = "darwin"
+		ownerUID = 0
+		toolsGID = 0
+		root := helperToolsTree(t, 0o1755)
+		if _, err := VerifyChainFrom(root, "Library/PrivilegedHelperTools", want); err != nil {
+			t.Fatal(err)
+		}
+	})
+	t.Run("privileged helper tools 0755 accepted", func(t *testing.T) {
+		verifyGOOS = "darwin"
+		ownerUID = 0
+		toolsGID = 0
+		root := helperToolsTree(t, 0o755)
+		if _, err := VerifyChainFrom(root, "Library/PrivilegedHelperTools", want); err != nil {
+			t.Fatal(err)
+		}
+	})
+	t.Run("privileged helper tools wrong group rejected", func(t *testing.T) {
+		verifyGOOS = "darwin"
+		ownerUID = 0
+		toolsGID = 80
+		root := helperToolsTree(t, 0o1755)
+		if _, err := VerifyChainFrom(root, "Library/PrivilegedHelperTools", want); err == nil {
+			t.Fatal("PrivilegedHelperTools with a non-wheel group was accepted")
+		}
+	})
+	t.Run("linux sticky tools rejected", func(t *testing.T) {
+		verifyGOOS = "linux"
+		ownerUID = 0
+		toolsGID = 0
+		root := helperToolsTree(t, 0o1755)
+		if _, err := VerifyChainFrom(root, "Library/PrivilegedHelperTools", want); err == nil {
+			t.Fatal("linux accepted sticky PrivilegedHelperTools")
+		}
+	})
+}
+
+func helperToolsTree(t *testing.T, mode os.FileMode) string {
+	t.Helper()
+	root := t.TempDir()
+	mustMkdir(t, root, 0o755)
+	lib := filepath.Join(root, "Library")
+	mustMkdir(t, lib, 0o755)
+	mustMkdir(t, filepath.Join(lib, "PrivilegedHelperTools"), mode)
+	return root
 }
 
 func appSupportTree(t *testing.T, parent, app string, genvMode os.FileMode) string {
@@ -491,7 +588,7 @@ func TestR7AtomicWrite(t *testing.T) {
 			target := "t-" + step
 			mustWrite(t, filepath.Join(dir, target), []byte("old"), 0o644)
 			before, _ := os.ReadFile(filepath.Join(dir, target))
-			restore := SetFault(&Fault{FailAt: step, OnCall: 1})
+			restore := setFault(&Fault{FailAt: step, OnCall: 1})
 			_, err := d.WriteFileAtomic(target, []byte("new-bytes"), want)
 			restore()
 			if err == nil {
@@ -727,6 +824,55 @@ func TestR15LockFIFOSwap(t *testing.T) {
 	}
 }
 
+func TestR15LockNameMatchesInode(t *testing.T) {
+	uid := uint32(os.Getuid())
+	gid := uint32(os.Getgid())
+	dir := t.TempDir()
+	mustMkdir(t, dir, 0o755)
+	d, err := OpenDir(dir, ".", Want{UID: uid, GID: gid, Mode: 0o755, Kind: KindDir, ExactMode: false})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = d.Close() })
+	path := filepath.Join(dir, "held.lock")
+	mustWrite(t, path, []byte("lock"), 0o600)
+	beforeFlock = func() { _ = os.Remove(path) }
+	t.Cleanup(func() { beforeFlock = nil })
+	if _, err := AcquireLock(d, "held.lock", uid); err == nil {
+		t.Fatal("caller held a lock whose name was removed")
+	}
+	beforeFlock = nil
+	k, err := AcquireLock(d, "held.lock", uid)
+	if err != nil {
+		t.Fatalf("fresh lock: %v", err)
+	}
+	_ = k.Release(true)
+}
+
+func TestR15LockSymlinkSwap(t *testing.T) {
+	uid := uint32(os.Getuid())
+	gid := uint32(os.Getgid())
+	dir := t.TempDir()
+	mustMkdir(t, dir, 0o755)
+	d, err := OpenDir(dir, ".", Want{UID: uid, GID: gid, Mode: 0o755, Kind: KindDir, ExactMode: false})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = d.Close() })
+	path := filepath.Join(dir, "swap.lock")
+	target := filepath.Join(dir, "target.lock")
+	mustWrite(t, path, []byte("lock"), 0o600)
+	mustWrite(t, target, []byte("other"), 0o600)
+	beforeLockOpen = func() {
+		_ = os.Remove(path)
+		_ = os.Symlink("target.lock", path)
+	}
+	t.Cleanup(func() { beforeLockOpen = nil })
+	if _, err := AcquireLock(d, "swap.lock", uid); err == nil {
+		t.Fatal("lock open followed a swapped symlink")
+	}
+}
+
 func TestOpenRegularRefusesSpecial(t *testing.T) {
 	dir := t.TempDir()
 	fifo := filepath.Join(dir, "f")
@@ -807,7 +953,7 @@ func TestR17Recheck(t *testing.T) {
 	}
 	defer func() { _ = d.Close() }()
 	want := Want{UID: uid, GID: gid, Mode: 0o644, Kind: KindFile, ExactMode: true, ExactGID: true}
-	restore := SetFault(&Fault{AfterRename: func(dirfd int, name string) {
+	restore := setFault(&Fault{AfterRename: func(dirfd int, name string) {
 		_ = unix.Fchmodat(dirfd, name, 0o666, 0)
 	}})
 	_, err = d.WriteFileAtomic("mod", []byte("abc"), want)
@@ -815,7 +961,7 @@ func TestR17Recheck(t *testing.T) {
 	if err == nil {
 		t.Fatal("mode change after rename was accepted")
 	}
-	restore = SetFault(&Fault{AlterCheck: func(c Check) Check {
+	restore = setFault(&Fault{AlterCheck: func(c Check) Check {
 		c.UID = c.UID + 1
 		return c
 	}})
@@ -824,7 +970,7 @@ func TestR17Recheck(t *testing.T) {
 	if err == nil {
 		t.Fatal("owner change after rename was accepted")
 	}
-	restore = SetFault(&Fault{AfterRename: func(dirfd int, name string) {
+	restore = setFault(&Fault{AfterRename: func(dirfd int, name string) {
 		_ = unix.Unlinkat(dirfd, name, 0)
 		fd, oerr := unix.Openat(dirfd, name, unix.O_CREAT|unix.O_EXCL|unix.O_WRONLY|unix.O_CLOEXEC, 0o644)
 		if oerr == nil {

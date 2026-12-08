@@ -108,7 +108,7 @@ func (s *execSupervisor) run(ctx context.Context, args ...string) ([]byte, error
 	cmd.Stderr = &buf
 	err = cmd.Run()
 	if errors.Is(cctx.Err(), context.DeadlineExceeded) {
-		return buf.Bytes(), fmt.Errorf("supervisor timed out")
+		return buf.Bytes(), errSupervisorTimeout
 	}
 	if err != nil && buf.Len() > 0 {
 		return buf.Bytes(), fmt.Errorf("%w: %s", err, strings.TrimSpace(buf.String()))
@@ -126,77 +126,74 @@ func (s *execSupervisor) ReloadUnits(ctx context.Context) error {
 
 func (s *execSupervisor) DeactivateAndForget(ctx context.Context) error {
 	if s.kind == "launchd" {
-		_, err := s.run(ctx, "bootout", "system/"+s.label)
-		if err != nil && !tolerated(err) {
+		// print exits non-zero when the job was never loaded. Do not read the text.
+		_, err := s.run(ctx, "print", "system/"+s.label)
+		if err != nil {
+			if errors.Is(err, errSupervisorTimeout) {
+				return err
+			}
+			return nil
+		}
+		_, err = s.run(ctx, "bootout", "system/"+s.label)
+		return err
+	}
+	// cat exits non-zero when the unit file does not exist.
+	_, err := s.run(ctx, "cat", s.label)
+	if err != nil {
+		if errors.Is(err, errSupervisorTimeout) {
 			return err
 		}
 		return nil
 	}
-	if _, err := s.run(ctx, "disable", "--now", s.label); err != nil && !tolerated(err) {
+	if _, err := s.run(ctx, "disable", "--now", s.label); err != nil {
 		return err
 	}
-	_, err := s.run(ctx, "reset-failed", s.label)
-	if err != nil && !tolerated(err) {
-		return err
-	}
-	return nil
+	_, err = s.run(ctx, "reset-failed", s.label)
+	return err
 }
 
 func (s *execSupervisor) Inspect(ctx context.Context) (SupervisorState, error) {
 	var st SupervisorState
 	if s.kind == "launchd" {
 		out, err := s.run(ctx, "print", "system/"+s.label)
-		active, fatal := supervisorActive(out, err)
-		if fatal != nil {
-			return st, fatal
+		if err != nil {
+			if errors.Is(err, errSupervisorTimeout) {
+				return st, err
+			}
+			return st, nil
 		}
-		st.Active = active
-		st.Loaded = active || !supervisorAbsent(out, err)
+		st.Loaded = true
+		st.Active = strings.Contains(string(out), "state = running")
 		return st, nil
 	}
 	en, enErr := s.run(ctx, "is-enabled", s.label)
-	if _, fatal := supervisorActive(en, enErr); fatal != nil {
-		return st, fatal
+	if err := supervisorExit(enErr); err != nil {
+		return st, err
 	}
 	ac, acErr := s.run(ctx, "is-active", s.label)
-	active, fatal := supervisorActive(ac, acErr)
-	if fatal != nil {
-		return st, fatal
+	if err := supervisorExit(acErr); err != nil {
+		return st, err
 	}
-	st.Enabled = strings.TrimSpace(string(en)) == "enabled"
-	st.Active = active
-	st.Loaded = st.Active || st.Enabled
+	st.Enabled = enErr == nil && strings.TrimSpace(string(en)) == "enabled"
+	st.Active = acErr == nil && strings.TrimSpace(string(ac)) == "active"
+	st.Loaded = st.Active || st.Enabled || enErr == nil
 	return st, nil
 }
 
-func supervisorActive(out []byte, err error) (bool, error) {
-	text := strings.ToLower(string(out))
-	if strings.Contains(text, "state = running") || strings.TrimSpace(text) == "active" {
-		return true, nil
+// supervisorExit accepts the exit codes systemctl uses for a missing or
+// inactive unit. Any other failure, including a timeout, is returned.
+func supervisorExit(err error) error {
+	if err == nil || errors.Is(err, errSupervisorTimeout) {
+		return err
 	}
-	if err == nil || supervisorAbsent(out, err) {
-		return false, nil
-	}
-	return false, err
-}
-
-func supervisorAbsent(out []byte, err error) bool {
-	blob := strings.ToLower(string(out))
-	if err != nil {
-		blob += " " + strings.ToLower(err.Error())
-	}
-	for _, s := range []string{"inactive", "disabled", "not-found", "not found", "unknown", "failed", "no such", "could not find", "could not be found"} {
-		if strings.Contains(blob, s) {
-			return true
+	var ee *exec.ExitError
+	if errors.As(err, &ee) {
+		switch ee.ExitCode() {
+		case 1, 3, 4:
+			return nil
 		}
 	}
-	return false
+	return err
 }
 
-func tolerated(err error) bool {
-	if err == nil {
-		return true
-	}
-	msg := strings.ToLower(err.Error())
-	return strings.Contains(msg, "not found") || strings.Contains(msg, "no such") || strings.Contains(msg, "not loaded")
-}
+var errSupervisorTimeout = errors.New("supervisor timed out")

@@ -23,8 +23,8 @@ var (
 	faultCalls atomic.Int32
 )
 
-// SetFault installs f for the next atomic writes. The returned function clears it.
-func SetFault(f *Fault) func() {
+// setFault installs f for the next atomic writes. The returned function clears it.
+func setFault(f *Fault) func() {
 	faultCalls.Store(0)
 	faultPtr.Store(f)
 	return func() { faultPtr.Store(nil) }
@@ -68,18 +68,24 @@ func EnsureDir(root, path string, want Want) (Dir, bool, error) {
 	pw := want
 	pw.Kind = KindDir
 	pw.ExactMode = false
+	pw.ExactGID = false
 	parent, err := OpenDir(root, parentPath, pw)
 	if err != nil {
 		return Dir{}, false, err
 	}
 	var st unix.Stat_t
-	err = unix.Fstatat(parent.fd, name, &st, unix.AT_SYMLINK_NOFOLLOW)
+	err = lstatAt(parent.fd, name, &st)
 	if err == nil {
 		if st.Mode&unix.S_IFMT != unix.S_IFDIR {
 			_ = parent.Close()
 			return Dir{}, false, fmt.Errorf("%w: %s exists and is not a directory", ErrInsecure, name)
 		}
-		if err := checkFinalStat(&st, want); err != nil {
+		relax, rerr := darwinDirRelax(verifyGOOS, name, strings.Split(parentPath, "/"), &st)
+		if rerr != nil {
+			_ = parent.Close()
+			return Dir{}, false, rerr
+		}
+		if err := checkFinalStat(&st, want, relax); err != nil {
 			_ = parent.Close()
 			return Dir{}, false, err
 		}
@@ -88,7 +94,7 @@ func EnsureDir(root, path string, want Want) (Dir, bool, error) {
 			_ = parent.Close()
 			return Dir{}, false, err
 		}
-		if err := checkFinalFD(fd, nil, want); err != nil {
+		if err := checkFinalFD(fd, nil, want, relax); err != nil {
 			_ = unix.Close(fd)
 			_ = parent.Close()
 			return Dir{}, false, err
@@ -124,7 +130,7 @@ func EnsureDir(root, path string, want Want) (Dir, bool, error) {
 		_ = parent.Close()
 		return Dir{}, false, err
 	}
-	if err := checkFinalFD(fd, nil, want); err != nil {
+	if err := checkFinalFD(fd, nil, want, dirRelax{}); err != nil {
 		_ = unix.Close(fd)
 		_ = unix.Unlinkat(parent.fd, name, unix.AT_REMOVEDIR)
 		_ = parent.Close()
@@ -298,7 +304,7 @@ func recheck(dirfd int, name string, want Want, sum string, dev, ino uint64, f *
 	}
 	defer func() { _ = unix.Close(fd) }()
 	var st unix.Stat_t
-	if err := unix.Fstat(fd, &st); err != nil {
+	if err := fstatFD(fd, &st); err != nil {
 		return err
 	}
 	gotSum, err := hashFD(fd)
@@ -409,7 +415,7 @@ func (w sumWriter) Write(p []byte) (int, error) {
 
 func fchownExact(fd int, uid, gid uint32) error {
 	var st unix.Stat_t
-	if err := unix.Fstat(fd, &st); err != nil {
+	if err := fstatFD(fd, &st); err != nil {
 		return err
 	}
 	if st.Uid == uid && st.Gid == gid {

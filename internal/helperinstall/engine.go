@@ -18,13 +18,13 @@ import (
 	"github.com/ks1686/genv/internal/securefs"
 )
 
-// BeforeCopy runs after the printed hashes are fixed and before files are written.
+// beforeCopy runs after the printed hashes are fixed and before files are written.
 // Tests use it to change the source underneath the open descriptor.
-var BeforeCopy func()
+var beforeCopy func()
 
-// AfterLock runs after the install or uninstall lock is held.
+// afterLock runs after the install or uninstall lock is held.
 // Tests use it to overlap a second caller.
-var AfterLock func()
+var afterLock func()
 
 // RunInstall installs inert helper files. It does not enable or start the service.
 func RunInstall(ctx context.Context, cfg RunConfig) (int, Report) {
@@ -42,7 +42,7 @@ func RunInstall(ctx context.Context, cfg RunConfig) (int, Report) {
 			return 4, Report{}
 		}
 	}
-	lock, code, err := holdLock(cfg, false)
+	lock, createdLockDir, code, err := holdLock(cfg, true)
 	if err != nil {
 		say(cfg.err(), "genv updates helper install: %v\n", err)
 		return code, Report{}
@@ -51,8 +51,8 @@ func RunInstall(ctx context.Context, cfg RunConfig) (int, Report) {
 	defer func() {
 		_ = lock.Release(!committed)
 	}()
-	if AfterLock != nil {
-		AfterLock()
+	if afterLock != nil {
+		afterLock()
 	}
 
 	data, err := securefs.ReadSourceFile(cfg.PolicyPath, helperpolicy.MaxPolicyBytes)
@@ -92,7 +92,11 @@ func RunInstall(ctx context.Context, cfg RunConfig) (int, Report) {
 	}
 	say(cfg.out(), "%s", pol.Summary().Human())
 	say(cfg.out(), "binary sha256: %s\n", binSum)
+	if rel := installedBinaryRelation(cfg); rel == "downgrade" || rel == "differs" {
+		say(cfg.out(), "warning: %s\n", rel)
+	}
 
+	// Answer is test-only. Production leaves it empty so the prompt runs.
 	answer, eof := cfg.Answer, cfg.EOF
 	pinsReady := cfg.PolicyPin != "" && cfg.BinaryPin != ""
 	if cfg.Interactive && !pinsReady && answer == "" && !eof {
@@ -114,14 +118,14 @@ func RunInstall(ctx context.Context, cfg RunConfig) (int, Report) {
 		}
 		return ccode, Report{}
 	}
-	if BeforeCopy != nil {
-		BeforeCopy()
+	if beforeCopy != nil {
+		beforeCopy()
 	}
 	if _, err := exe.Seek(0, io.SeekStart); err != nil {
 		say(cfg.err(), "genv updates helper install: binary: %v\n", err)
 		return 2, Report{}
 	}
-	rep, err := applyInstall(ctx, cfg, pol, exe, binSum)
+	rep, err := applyInstall(ctx, cfg, pol, exe, binSum, createdLockDir)
 	if err != nil {
 		say(cfg.err(), "genv updates helper install: %v\n", err)
 		if errors.Is(err, securefs.ErrHashMismatch) {
@@ -133,6 +137,11 @@ func RunInstall(ctx context.Context, cfg RunConfig) (int, Report) {
 		return 4, rep
 	}
 	committed = true
+	for _, s := range rep.Steps {
+		if s.Action == ActionCreate || s.Action == ActionReplace {
+			say(cfg.out(), "%s %s\n", s.Action, s.Path)
+		}
+	}
 	say(cfg.out(), "state: inactive\n")
 	say(cfg.out(), "activation is not part of this version; run `genv updates helper enable` once it ships\n")
 	rep.State = StateInactive
@@ -145,15 +154,15 @@ func RunUninstall(ctx context.Context, cfg RunConfig, purge bool) (int, Report) 
 		say(cfg.err(), "genv updates helper uninstall: not root\n")
 		return 4, Report{}
 	}
-	lock, code, err := holdLock(cfg, true)
+	lock, _, code, err := holdLock(cfg, false)
 	if err != nil {
 		say(cfg.err(), "genv updates helper uninstall: %v\n", err)
 		return code, Report{}
 	}
 	removeLock := true
 	defer func() { _ = lock.Release(removeLock) }()
-	if AfterLock != nil {
-		AfterLock()
+	if afterLock != nil {
+		afterLock()
 	}
 	if cfg.Supervisor != nil {
 		if err := cfg.Supervisor.DeactivateAndForget(ctx); err != nil {
@@ -217,29 +226,36 @@ func RunPolicyCheck(ctx context.Context, cfg RunConfig) (int, Report) {
 	return 0, Report{}
 }
 
-func holdLock(cfg RunConfig, createParent bool) (*securefs.Lock, int, error) {
-	_ = createParent
+func holdLock(cfg RunConfig, createParent bool) (*securefs.Lock, bool, int, error) {
 	parent := filepath.Dir(cfg.Layout.LockFile)
+	created := false
 	dir, err := openShared(cfg.Layout, parent, cfg.TrustedUID, cfg.TrustedGID)
 	if err != nil {
-		return nil, 4, err
+		if !createParent || !os.IsNotExist(err) {
+			return nil, false, 4, err
+		}
+		var cerr error
+		dir, created, cerr = ensure(cfg.Layout, parent, cfg.TrustedUID, cfg.TrustedGID)
+		if cerr != nil {
+			return nil, false, 4, cerr
+		}
 	}
 	lock, err := securefs.AcquireLock(dir, filepath.Base(cfg.Layout.LockFile), cfg.TrustedUID)
 	_ = dir.Close()
 	if err != nil {
-		if errors.Is(err, securefs.ErrLockHeld) {
-			return nil, 4, err
+		if created {
+			_ = removeEmptyDir(cfg.Layout, parent, cfg.TrustedUID, cfg.TrustedGID)
 		}
-		return nil, 4, err
+		return nil, false, 4, err
 	}
-	return lock, 0, nil
+	return lock, created, 0, nil
 }
 
 type placedFile struct {
 	dir, name string
 }
 
-func applyInstall(ctx context.Context, cfg RunConfig, pol helperpolicy.Validated, exe *os.File, printed string) (Report, error) {
+func applyInstall(ctx context.Context, cfg RunConfig, pol helperpolicy.Validated, exe *os.File, printed string, createdLockDir bool) (Report, error) {
 	var rep Report
 	l := cfg.Layout
 	uid, gid := cfg.TrustedUID, cfg.TrustedGID
@@ -332,7 +348,80 @@ func applyInstall(ctx context.Context, cfg RunConfig, pol helperpolicy.Validated
 			return rollback(fmt.Errorf("reload: %w", err))
 		}
 	}
+	if createdLockDir {
+		dirs = append(dirs, filepath.Dir(l.LockFile))
+	}
+	if err := writeCreatedManifest(l, uid, gid, dirs); err != nil {
+		return rollback(fmt.Errorf("manifest: %w", err))
+	}
 	return rep, nil
+}
+
+func writeCreatedManifest(l Layout, uid, gid uint32, created []string) error {
+	prev, _ := readCreatedManifest(l, uid, gid)
+	seen := map[string]bool{}
+	var lines []string
+	for _, dir := range append(prev, created...) {
+		if dir == "" || seen[dir] || !allowedCreatedDir(l, dir) {
+			continue
+		}
+		seen[dir] = true
+		lines = append(lines, dir)
+	}
+	if len(lines) == 0 {
+		return nil
+	}
+	d, err := openShared(l, l.PolicyDir, uid, gid)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = d.Close() }()
+	_, err = d.WriteFileAtomic(l.CreatedFile, []byte(strings.Join(lines, "\n")+"\n"), fileWant(uid, gid, 0o644))
+	return err
+}
+
+func readCreatedManifest(l Layout, uid, gid uint32) ([]string, error) {
+	b, err := securefs.ReadFileVerifiedFrom(l.fsRoot(), l.rel(filepath.Join(l.PolicyDir, l.CreatedFile)), fileWant(uid, gid, 0o644), 4096)
+	if err != nil || !createdManifestOK(l, b) {
+		return nil, err
+	}
+	var out []string
+	for _, line := range strings.Split(string(b), "\n") {
+		line = strings.TrimSpace(line)
+		if line != "" {
+			out = append(out, line)
+		}
+	}
+	return out, nil
+}
+
+func createdManifestOK(l Layout, b []byte) bool {
+	if len(b) == 0 || len(bytes.TrimSpace(b)) == 0 {
+		return false
+	}
+	for _, line := range strings.Split(string(b), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		if !allowedCreatedDir(l, line) {
+			return false
+		}
+	}
+	return true
+}
+
+func allowedCreatedDir(l Layout, dir string) bool {
+	return dir == l.PolicyDir || dir == l.BinaryDir || dir == l.RuntimeDir
+}
+
+func installedBinaryRelation(cfg RunConfig) string {
+	l := cfg.Layout
+	existing, err := securefs.ReadFileVerifiedFrom(l.fsRoot(), l.rel(filepath.Join(l.BinaryDir, l.BinaryFile)), fileWant(cfg.TrustedUID, cfg.TrustedGID, 0o755), 256<<20)
+	if err != nil || len(existing) == 0 {
+		return ""
+	}
+	return versionRelation(readVersion(existing), cfg.RunningVersion)
 }
 
 func actionOf(res securefs.Result) Action {
@@ -436,7 +525,18 @@ func removeAll(ctx context.Context, cfg RunConfig, purge bool) (Report, error) {
 		return rep, err
 	}
 	rep.Kept = append(rep.Kept, kept...)
-	_ = removeEmptyDir(l, l.PolicyDir, uid, gid)
+	created, _ := readCreatedManifest(l, uid, gid)
+	if _, _, err := removeIdentified(l, l.PolicyDir, l.CreatedFile, uid, gid, func(b []byte) (bool, string) {
+		if createdManifestOK(l, b) {
+			return true, ""
+		}
+		return false, "content does not match"
+	}); err != nil {
+		return rep, err
+	}
+	for _, dir := range created {
+		_ = removeEmptyDir(l, dir, uid, gid)
+	}
 	note, err := audit(l, uid, gid, purge)
 	if err != nil {
 		return rep, err

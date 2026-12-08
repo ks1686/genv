@@ -9,14 +9,18 @@ import (
 )
 
 // beforeLockOpen, when set, runs after the name is seen and before it is
-// opened. Tests use it to swap in a FIFO.
+// opened. Tests use it to swap in a FIFO or a symlink.
 var beforeLockOpen func()
+
+// beforeFlock, when set, runs after the fd is open and before the lock is taken.
+// Tests use it to unlink the name.
+var beforeFlock func()
 
 // AcquireLock opens name in dir. A symlink, fifo, device or foreign-owned
 // file is refused. The lock never waits.
 func AcquireLock(dir Dir, name string, uid uint32) (*Lock, error) {
 	var st unix.Stat_t
-	err := unix.Fstatat(dir.fd, name, &st, unix.AT_SYMLINK_NOFOLLOW)
+	err := lstatAt(dir.fd, name, &st)
 	var fd int
 	if err == unix.ENOENT {
 		fd, err = unix.Openat(dir.fd, name, unix.O_CREAT|unix.O_EXCL|unix.O_NOFOLLOW|unix.O_RDWR|unix.O_CLOEXEC, 0o600)
@@ -53,7 +57,7 @@ func AcquireLock(dir Dir, name string, uid uint32) (*Lock, error) {
 		if err != nil {
 			return nil, err
 		}
-		if err := unix.Fstat(fd, &st); err != nil {
+		if err := fstatFD(fd, &st); err != nil {
 			_ = unix.Close(fd)
 			return nil, err
 		}
@@ -74,6 +78,9 @@ func AcquireLock(dir Dir, name string, uid uint32) (*Lock, error) {
 			return nil, fmt.Errorf("%w: lock ACL", ErrInsecure)
 		}
 	}
+	if beforeFlock != nil {
+		beforeFlock()
+	}
 	if err := unix.Flock(fd, unix.LOCK_EX|unix.LOCK_NB); err != nil {
 		_ = unix.Close(fd)
 		// Leave the name in place. Unlinking here can remove a lock another
@@ -85,12 +92,18 @@ func AcquireLock(dir Dir, name string, uid uint32) (*Lock, error) {
 	}
 	var now unix.Stat_t
 	if err := unix.Fstat(fd, &now); err != nil {
+		_ = unix.Flock(fd, unix.LOCK_UN)
 		_ = unix.Close(fd)
 		return nil, err
 	}
-	if now.Uid != uid || now.Mode&0o7777 != 0o600 || now.Mode&unix.S_IFMT != unix.S_IFREG {
+	var named unix.Stat_t
+	if err := unix.Fstatat(dir.fd, name, &named, unix.AT_SYMLINK_NOFOLLOW); err != nil || named.Nlink == 0 || devOf(&named) != devOf(&now) || named.Ino != now.Ino {
+		_ = unix.Flock(fd, unix.LOCK_UN)
 		_ = unix.Close(fd)
-		return nil, fmt.Errorf("%w: lock changed", ErrInsecure)
+		if err != nil {
+			return nil, err
+		}
+		return nil, fmt.Errorf("%w: lock name changed", ErrInsecure)
 	}
 	dirfd, err := dupCloexec(dir.fd)
 	if err != nil {

@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>genv.updates-helper</string>
+	<key>ProgramArguments</key>
+	<array>
+	<string>/Library/PrivilegedHelperTools/genv-updates-helper</string>
+	<string>updates</string>
+	<string>helper</string>
+	<string>serve</string>
+	<string>--policy</string>
+	<string>/Library/Application Support/genv/updates-policy.json</string>
+	</array>
+	<key>UserName</key>
+	<string>root</string>
+	<key>Umask</key>
+	<integer>63</integer>
+	<key>KeepAlive</key>
+	<true/>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>Disabled</key>
+	<true/>
+	<key>EnvironmentVariables</key>
+	<dict>
+	<key>PATH</key>
+	<string>/usr/sbin:/usr/bin:/sbin:/bin</string>
+	</dict>
+	<key>StandardErrorPath</key>
+	<string>/var/log/genv/updates-helper.stderr.log</string>
+</dict>
+</plist>

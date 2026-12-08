@@ -135,8 +135,10 @@ type RunConfig struct {
 	PolicyPath     string
 	PolicyPin      string
 	BinaryPin      string
-	Answer         string
-	EOF            bool
+	// Answer is test-only. A production caller must leave it empty so install
+	// reads the TTY prompt. Setting it to "y" skips that prompt.
+	Answer string
+	EOF    bool
 	// WarnInvoking asks install to note when InvokingUID is not the policy caller.
 	WarnInvoking bool
 }

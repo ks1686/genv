@@ -16,38 +16,39 @@ import (
 	"strings"
 	"testing"
 	"time"
+	_ "unsafe"
 
 	"github.com/ks1686/genv/internal/helperpolicy"
 	"github.com/ks1686/genv/internal/securefs"
 	"golang.org/x/sys/unix"
 )
 
+//go:linkname setSecurefsFault github.com/ks1686/genv/internal/securefs.setFault
+func setSecurefsFault(f *securefs.Fault) func()
+
 // R2, R4, R6, R8, R9, R10, R11, R12, R16, R17. R1 mode checks that go through
 // install are here too. securefs covers the path walker itself.
 
 func TestR12UnitAndPlistGolden(t *testing.T) {
-	unit := RenderSystemdService()
-	if !bytes.Contains(unit, []byte("ExecStart=/usr/local/libexec/genv-updates-helper updates helper serve --policy /etc/genv/updates-policy.json\n")) {
-		t.Fatalf("unit:\n%s", unit)
-	}
-	if bytes.Contains(unit, []byte("enable")) {
-		t.Fatalf("unit mentions enable:\n%s", unit)
-	}
-	plist := RenderLaunchdPlist()
-	if !bytes.Contains(plist, []byte("<key>Disabled</key>")) || !bytes.Contains(plist, []byte("<true/>")) {
-		t.Fatalf("plist missing Disabled true:\n%s", plist)
-	}
-	if err := xml.Unmarshal(plist, new(plistDoc)); err != nil {
+	unitGolden, err := os.ReadFile("testdata/genv-updates-helper.service")
+	if err != nil {
 		t.Fatal(err)
 	}
-	if !plistDisabled(plist) {
-		t.Fatal("decoded plist Disabled is not true")
+	plistGolden, err := os.ReadFile("testdata/genv.updates-helper.plist")
+	if err != nil {
+		t.Fatal(err)
 	}
-	hostile := []string{"nginx\n", "ok; rm -rf /", "<script>", "100%"}
-	for _, h := range hostile {
-		if !bytes.Equal(RenderSystemdService(), unit) || !bytes.Equal(RenderLaunchdPlist(), plist) {
-			t.Fatalf("render changed for %q", h)
-		}
+	if !bytes.Equal(RenderSystemdService(), unitGolden) {
+		t.Fatalf("unit bytes:\n%s", RenderSystemdService())
+	}
+	if !bytes.Equal(RenderLaunchdPlist(), plistGolden) {
+		t.Fatalf("plist bytes:\n%s", RenderLaunchdPlist())
+	}
+	if err := xml.Unmarshal(plistGolden, new(plistDoc)); err != nil {
+		t.Fatal(err)
+	}
+	if !plistDisabled(plistGolden) {
+		t.Fatal("decoded plist Disabled is not true")
 	}
 }
 
@@ -108,10 +109,10 @@ func TestR2ReviewedBytesAndInPlace(t *testing.T) {
 	env.cfg.PolicyPath = path
 	env.cfg.PolicyPin = pin
 	env.cfg.BinaryPin = hex.EncodeToString(binSum[:])
-	BeforeCopy = func() {
+	beforeCopy = func() {
 		_ = os.WriteFile(path, []byte(`{"swapped":true}`), 0o644)
 	}
-	t.Cleanup(func() { BeforeCopy = nil })
+	t.Cleanup(func() { beforeCopy = nil })
 	code, rep := RunInstall(context.Background(), env.cfg)
 	if code != 0 {
 		t.Fatalf("swap path install code %d %+v", code, rep)
@@ -142,13 +143,13 @@ func TestR2ReviewedBytesAndInPlace(t *testing.T) {
 	env2.cfg.PolicyPath = path2
 	env2.cfg.PolicyPin = hex.EncodeToString(psum[:])
 	env2.cfg.BinaryPin = hex.EncodeToString(bsum[:])
-	BeforeCopy = func() {
+	beforeCopy = func() {
 		if _, err := env2.exe.WriteAt(bytes.Repeat([]byte("Z"), len(env2.exeBytes)), 0); err != nil {
 			t.Errorf("rewrite: %v", err)
 		}
 	}
 	code, _ = RunInstall(context.Background(), env2.cfg)
-	BeforeCopy = nil
+	beforeCopy = nil
 	if code != 3 {
 		t.Fatalf("in-place rewrite code %d, want 3", code)
 	}
@@ -189,10 +190,20 @@ func TestR4RejectionWritesNothing(t *testing.T) {
 	}
 	before := tree(t, env.root)
 	env.cfg.PolicyPath = bad
-	env.cfg.PolicyPin = strings.Repeat("00", 32)
-	env.cfg.BinaryPin = strings.Repeat("11", 32)
+	env.cfg.Interactive = true
+	env.cfg.Stdin = strings.NewReader("y\n")
+	env.cfg.PolicyPin = ""
+	env.cfg.BinaryPin = ""
+	var errBuf bytes.Buffer
+	env.cfg.Stderr = &errBuf
 	if code, _ := RunInstall(context.Background(), env.cfg); code != 3 {
 		t.Fatalf("install code %d", code)
+	}
+	if !strings.Contains(errBuf.String(), "reboot") {
+		t.Fatalf("validation issue was not reported: %s", errBuf.String())
+	}
+	if _, err := os.Stat(env.l.Path(env.l.PolicyDir, env.l.PolicyFile)); !os.IsNotExist(err) {
+		t.Fatal("invalid policy was installed")
 	}
 	if code, _ := RunPolicyCheck(context.Background(), env.cfg); code != 3 {
 		t.Fatalf("check code %d", code)
@@ -340,13 +351,21 @@ func TestR8IdempotentAndDowngrade(t *testing.T) {
 		t.Fatalf("relation %q", st.VersionRelation)
 	}
 	env3.cfg.BinaryPin = sha(env4src)
+	var out bytes.Buffer
+	env3.cfg.Stdout = &out
 	code, rep = RunInstall(context.Background(), env3.cfg)
 	if code != 0 {
 		t.Fatalf("downgrade install %d %+v", code, rep)
 	}
-	blob := rep.WarningsText() + rep.DetailText()
+	blob := out.String() + rep.WarningsText() + rep.DetailText()
 	if !strings.Contains(blob, "downgrade") {
-		t.Fatalf("report missing downgrade: %+v", rep)
+		t.Fatalf("report missing downgrade: %+v\n%s", rep, out.String())
+	}
+	if !strings.Contains(out.String(), "warning: downgrade") {
+		t.Fatalf("downgrade was not printed before the result:\n%s", out.String())
+	}
+	if !strings.Contains(out.String(), "replace ") {
+		t.Fatalf("replaced file was not listed:\n%s", out.String())
 	}
 	if versionRelation("devel", "1.0.0") != "differs" {
 		t.Fatal("dev build should differ, not downgrade")
@@ -612,7 +631,7 @@ func TestR15LockRefusalAndRace(t *testing.T) {
 	env2.cfg.BinaryPin = sha(env2.exeBytes)
 	hold := make(chan struct{})
 	started := make(chan struct{})
-	AfterLock = func() {
+	afterLock = func() {
 		close(started)
 		<-hold
 	}
@@ -628,7 +647,7 @@ func TestR15LockRefusalAndRace(t *testing.T) {
 		t.Fatalf("second install %d, want 4", code)
 	}
 	close(hold)
-	AfterLock = nil
+	afterLock = nil
 	if got := <-errCh; got != 0 {
 		t.Fatalf("first install %d", got)
 	}
@@ -663,7 +682,7 @@ func TestR17RecheckFailsInstall(t *testing.T) {
 	env.cfg.PolicyPath = env.writePolicy()
 	env.cfg.PolicyPin = env.policySum()
 	env.cfg.BinaryPin = sha(env.exeBytes)
-	restore := securefs.SetFault(&securefs.Fault{AfterRename: func(dirfd int, name string) {
+	restore := setSecurefsFault(&securefs.Fault{AfterRename: func(dirfd int, name string) {
 		_ = unix.Fchmodat(dirfd, name, 0o666, 0)
 	}, OnCall: 1})
 	defer restore()
@@ -727,7 +746,7 @@ func TestInstallRollbackRemovesCreatedBinary(t *testing.T) {
 	env.cfg.PolicyPath = env.writePolicy()
 	env.cfg.PolicyPin = env.policySum()
 	env.cfg.BinaryPin = sha(env.exeBytes)
-	restore := securefs.SetFault(&securefs.Fault{FailAt: "write", OnCall: 2})
+	restore := setSecurefsFault(&securefs.Fault{FailAt: "write", OnCall: 2})
 	defer restore()
 	code, _ := RunInstall(context.Background(), env.cfg)
 	if code == 0 {
@@ -772,6 +791,9 @@ func TestR1InstallModes(t *testing.T) {
 	}
 	env := newEnv(t)
 	bin := env.l.Path(env.l.BinaryDir, env.l.BinaryFile)
+	if err := os.MkdirAll(filepath.Dir(bin), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(bin, []byte("suid"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -920,7 +942,7 @@ func newEnv(t *testing.T) *envFixture {
 		t.Fatal(err)
 	}
 	l.Root = root
-	for _, p := range []string{"/etc", "/usr/local/libexec", "/etc/systemd/system", "/run", "/var/log"} {
+	for _, p := range []string{"/etc", "/usr", "/usr/local", "/etc/systemd/system", "/run", "/var/log"} {
 		if err := os.MkdirAll(filepath.Join(root, p), 0o755); err != nil {
 			t.Fatal(err)
 		}
