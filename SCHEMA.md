@@ -111,6 +111,8 @@ Tracked packages only; the checker never plans or applies OS vendor or firmware 
 `genv updates start` registers the checker with systemd --user (Linux),
 launchd (macOS), or Task Scheduler / `schtasks` (Windows).
 
+The privileged helper policy is a different file (`updates-policy.json`), not a block in `genv.json`. `genv updates helper policy check` validates it. It names one caller uid, an optional tracked package allowlist (`pacman`, `apt`, `dnf` on Linux; none on macOS), and an explicit `system.enabled` opt-in that defaults to false. It cannot name a command, a path, an environment variable, or a reboot. The per-user timer does not read this file.
+
 ### Hooks
 
 Phases: `preApply` / `postApply`, `preAdd` / `postAdd`, `preRemove` / `postRemove`, `preUpgrade` / `postUpgrade` (v5 also had `preUpgrade` / `postApply` / `postUpgrade`).

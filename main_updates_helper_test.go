@@ -1,0 +1,56 @@
+//go:build !windows
+
+package main
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestHelperCLIUnknownAndNotRoot(t *testing.T) {
+	if code := updatesCmd([]string{"helper", "serve"}); code != exitUsage {
+		t.Fatalf("serve = %d, want usage", code)
+	}
+	err := captureStderr(t, func() {
+		if code := updatesCmd([]string{"helper", "install", "--policy", "x", "--yes"}); code != exitUsage {
+			t.Fatalf("--yes = %d, want usage", code)
+		}
+	})
+	if strings.Contains(err, "state: inactive") {
+		t.Fatal(err)
+	}
+	err = captureStderr(t, func() {
+		if code := updatesCmd([]string{"helper", "install", "--policy", filepath.Join(t.TempDir(), "missing.json")}); code != exitLogic {
+			t.Fatalf("install as non-root = %d", code)
+		}
+	})
+	if !strings.Contains(err, "run as root, for example with sudo") {
+		t.Fatalf("stderr %q", err)
+	}
+	bad := filepath.Join(t.TempDir(), "bad.json")
+	if err := os.WriteFile(bad, []byte(`{"reboot":true}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	err = captureStderr(t, func() {
+		if code := updatesCmd([]string{"helper", "policy", "check", bad}); code != exitValidation {
+			t.Fatalf("policy check = %d", code)
+		}
+	})
+	if strings.Contains(err, "true") && strings.Contains(err, "reboot is not supported") == false {
+		t.Fatalf("stderr %q", err)
+	}
+	if strings.Contains(err, `{"reboot":true}`) {
+		t.Fatalf("leaked policy body: %s", err)
+	}
+}
+
+func TestHelperStatusAbsent(t *testing.T) {
+	// Status is read-only. On a machine where the layout is absent or the
+	// paths are not root-owned for this user, the command still returns.
+	code := updatesCmd([]string{"helper", "status"})
+	if code != exitOK && code != exitLogic && code != exitValidation {
+		t.Fatalf("status = %d", code)
+	}
+}

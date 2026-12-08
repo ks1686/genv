@@ -1,0 +1,6 @@
+{
+  "schemaVersion": "1",
+  "caller": { "uid": 0, "user": "root" },
+  "tracked": { "enabled": false },
+  "restart": { "mode": "none" }
+}

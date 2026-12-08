@@ -1,0 +1,6 @@
+{
+  "schemaVersion": "1",
+  "caller": { "uid": 1000, "user": "karim" },
+  "tracked": { "enabled": true, "managers": ["pacman"], "packages": ["nginx*"] },
+  "restart": { "mode": "none" }
+}

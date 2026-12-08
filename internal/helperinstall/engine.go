@@ -1,0 +1,671 @@
+package helperinstall
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/ks1686/genv/internal/helperpolicy"
+	"github.com/ks1686/genv/internal/securefs"
+)
+
+// BeforeCopy runs after the printed hashes are fixed and before files are written.
+// Tests use it to change the source underneath the open descriptor.
+var BeforeCopy func()
+
+// AfterLock runs after the install or uninstall lock is held.
+// Tests use it to overlap a second caller.
+var AfterLock func()
+
+// RunInstall installs inert helper files. It does not enable or start the service.
+func RunInstall(ctx context.Context, cfg RunConfig) (int, Report) {
+	if cfg.EUID != 0 {
+		say(cfg.err(), "genv updates helper install: not root\n")
+		return 4, Report{}
+	}
+	if cfg.GOOS != "linux" && cfg.GOOS != "darwin" {
+		say(cfg.err(), "genv updates helper install: not supported on this platform\n")
+		return 4, Report{}
+	}
+	if cfg.Supervisor != nil {
+		if err := cfg.Supervisor.Available(ctx); err != nil {
+			say(cfg.err(), "genv updates helper install: %v\n", err)
+			return 4, Report{}
+		}
+	}
+	lock, code, err := holdLock(cfg, false)
+	if err != nil {
+		say(cfg.err(), "genv updates helper install: %v\n", err)
+		return code, Report{}
+	}
+	committed := false
+	defer func() {
+		_ = lock.Release(!committed)
+	}()
+	if AfterLock != nil {
+		AfterLock()
+	}
+
+	data, err := securefs.ReadSourceFile(cfg.PolicyPath, helperpolicy.MaxPolicyBytes)
+	if err != nil {
+		say(cfg.err(), "genv updates helper install: policy: %v\n", err)
+		return 3, Report{}
+	}
+	pol, issues := helperpolicy.Load(data, cfg.Host)
+	if len(issues) > 0 {
+		writeIssues(cfg.err(), issues)
+		return 3, Report{}
+	}
+	exe, err := cfg.OpenExe()
+	if err != nil {
+		say(cfg.err(), "genv updates helper install: binary: %v\n", err)
+		return 4, Report{}
+	}
+	if err := securefs.RequireRegular(exe); err != nil {
+		say(cfg.err(), "genv updates helper install: binary: %v\n", err)
+		return 4, Report{}
+	}
+	binSum, err := hashFile(exe)
+	if err != nil {
+		say(cfg.err(), "genv updates helper install: binary: %v\n", err)
+		return 2, Report{}
+	}
+	st, err := exe.Stat()
+	if err != nil {
+		say(cfg.err(), "genv updates helper install: binary: %v\n", err)
+		return 2, Report{}
+	}
+	if w := SourceBinaryWarning(cfg.GOOS, exe.Name(), ownerUID(st), ownerGID(st), st.Mode(), cfg.InvokingUID); w != "" {
+		sayln(cfg.err(), w)
+	}
+	if cfg.WarnInvoking && cfg.InvokingUID != pol.Policy().Caller.UID {
+		say(cfg.err(), "warning: invoking uid %d is not policy caller uid %d\n", cfg.InvokingUID, pol.Policy().Caller.UID)
+	}
+	say(cfg.out(), "%s", pol.Summary().Human())
+	say(cfg.out(), "binary sha256: %s\n", binSum)
+
+	ok, ccode := DecideConfirm(ConfirmInput{
+		Interactive: cfg.Interactive,
+		Answer:      cfg.Answer,
+		EOF:         cfg.EOF,
+		PolicyPin:   cfg.PolicyPin,
+		BinaryPin:   cfg.BinaryPin,
+		PolicySum:   pol.SHA256(),
+		BinarySum:   binSum,
+	})
+	if !ok {
+		if ccode == 3 {
+			say(cfg.err(), "genv updates helper install: pin does not match\n")
+		}
+		return ccode, Report{}
+	}
+	if BeforeCopy != nil {
+		BeforeCopy()
+	}
+	if _, err := exe.Seek(0, io.SeekStart); err != nil {
+		say(cfg.err(), "genv updates helper install: binary: %v\n", err)
+		return 2, Report{}
+	}
+	rep, err := applyInstall(ctx, cfg, pol, exe, binSum)
+	if err != nil {
+		say(cfg.err(), "genv updates helper install: %v\n", err)
+		if errors.Is(err, securefs.ErrHashMismatch) {
+			return 3, rep
+		}
+		if errors.Is(err, securefs.ErrInsecure) {
+			return 4, rep
+		}
+		return 4, rep
+	}
+	committed = true
+	say(cfg.out(), "state: inactive\n")
+	say(cfg.out(), "activation is not part of this version; run `genv updates helper enable` once it ships\n")
+	rep.State = StateInactive
+	return 0, rep
+}
+
+// RunUninstall removes helper files. The audit log is kept unless purge is set.
+func RunUninstall(ctx context.Context, cfg RunConfig, purge bool) (int, Report) {
+	if cfg.EUID != 0 {
+		say(cfg.err(), "genv updates helper uninstall: not root\n")
+		return 4, Report{}
+	}
+	lock, code, err := holdLock(cfg, true)
+	if err != nil {
+		say(cfg.err(), "genv updates helper uninstall: %v\n", err)
+		return code, Report{}
+	}
+	removeLock := true
+	defer func() { _ = lock.Release(removeLock) }()
+	if AfterLock != nil {
+		AfterLock()
+	}
+	if cfg.Supervisor != nil {
+		_ = cfg.Supervisor.DeactivateAndForget(ctx)
+		st, err := cfg.Supervisor.Inspect(ctx)
+		if err == nil && st.Active {
+			removeLock = false
+			say(cfg.err(), "genv updates helper uninstall: service is still active\n")
+			return 4, Report{}
+		}
+	}
+	rep, err := removeAll(ctx, cfg, purge)
+	if err != nil {
+		say(cfg.err(), "genv updates helper uninstall: %v\n", err)
+		return 4, rep
+	}
+	for _, k := range rep.Kept {
+		say(cfg.out(), "kept: %s\n", k)
+	}
+	sayln(cfg.out(), rep.NotesText())
+	if len(rep.Steps) == 0 && len(rep.Kept) == 0 && !purge {
+		sayln(cfg.out(), "nothing to remove")
+	}
+	return 0, rep
+}
+
+// RunStatus reads the helper files and does not take the lock.
+func RunStatus(ctx context.Context, cfg RunConfig) (Status, int) {
+	st := inspect(ctx, cfg)
+	return st, st.ExitCode()
+}
+
+// RunPolicyCheck validates a policy file and prints the summary.
+func RunPolicyCheck(ctx context.Context, cfg RunConfig) (int, Report) {
+	_ = ctx
+	data, err := securefs.ReadSourceFile(cfg.PolicyPath, helperpolicy.MaxPolicyBytes)
+	if err != nil {
+		say(cfg.err(), "genv updates helper policy check: %v\n", err)
+		return 3, Report{}
+	}
+	pol, issues := helperpolicy.Load(data, cfg.Host)
+	if len(issues) > 0 {
+		writeIssues(cfg.err(), issues)
+		return 3, Report{}
+	}
+	sum := pol.Summary()
+	say(cfg.out(), "%s", sum.Human())
+	raw, err := json.Marshal(sum)
+	if err != nil {
+		say(cfg.err(), "genv updates helper policy check: %v\n", err)
+		return 2, Report{}
+	}
+	say(cfg.out(), "%s\n", raw)
+	return 0, Report{}
+}
+
+func holdLock(cfg RunConfig, createParent bool) (*securefs.Lock, int, error) {
+	_ = createParent
+	parent := filepath.Dir(cfg.Layout.LockFile)
+	dir, err := openShared(cfg.Layout, parent, cfg.TrustedUID, cfg.TrustedGID)
+	if err != nil {
+		return nil, 4, err
+	}
+	lock, err := securefs.AcquireLock(dir, filepath.Base(cfg.Layout.LockFile), cfg.TrustedUID)
+	_ = dir.Close()
+	if err != nil {
+		if errors.Is(err, securefs.ErrLockHeld) {
+			return nil, 4, err
+		}
+		return nil, 4, err
+	}
+	return lock, 0, nil
+}
+
+func applyInstall(ctx context.Context, cfg RunConfig, pol helperpolicy.Validated, exe *os.File, printed string) (Report, error) {
+	var rep Report
+	l := cfg.Layout
+	uid, gid := cfg.TrustedUID, cfg.TrustedGID
+	var created []string
+
+	binDir, made, err := ensure(l, l.BinaryDir, uid, gid)
+	if err != nil {
+		return rep, fmt.Errorf("binary: %w", err)
+	}
+	if made {
+		created = append(created, l.BinaryDir)
+	}
+	defer func() { _ = binDir.Close() }()
+
+	polDir, made, err := ensure(l, l.PolicyDir, uid, gid)
+	if err != nil {
+		return rep, fmt.Errorf("policy-dir: %w", err)
+	}
+	if made {
+		created = append(created, l.PolicyDir)
+	}
+	defer func() { _ = polDir.Close() }()
+
+	rollback := func(fail error) (Report, error) {
+		for i := len(created) - 1; i >= 0; i-- {
+			_ = removeEmpty(l, created[i], uid, gid)
+		}
+		return rep, fail
+	}
+
+	if err := refuseInsecure(l, filepath.Join(l.BinaryDir, l.BinaryFile), fileWant(uid, gid, 0o755)); err != nil {
+		return rollback(fmt.Errorf("binary: %w", err))
+	}
+	existingBin, _ := os.ReadFile(l.Path(l.BinaryDir, l.BinaryFile))
+	if len(existingBin) > 0 {
+		rel := versionRelation(readVersion(existingBin), cfg.RunningVersion)
+		if rel == "downgrade" || rel == "differs" {
+			rep.Warnings = append(rep.Warnings, rel)
+		}
+	}
+	res, err := binDir.WriteStreamAtomic(l.BinaryFile, exe, fileWant(uid, gid, 0o755), printed)
+	if err != nil {
+		return rollback(fmt.Errorf("binary: %w", err))
+	}
+	rep.Steps = append(rep.Steps, stepOf("binary", l.Path(l.BinaryDir, l.BinaryFile), res))
+	rep.BinarySHA256 = res.SHA256
+	if res.Created {
+		created = append(created, filepath.Join(l.BinaryDir, l.BinaryFile))
+	}
+
+	if err := refuseInsecure(l, filepath.Join(l.PolicyDir, l.PolicyFile), fileWant(uid, gid, 0o644)); err != nil {
+		return rollback(fmt.Errorf("policy: %w", err))
+	}
+	pres, err := polDir.WriteFileAtomic(l.PolicyFile, pol.Bytes(), fileWant(uid, gid, 0o644))
+	if err != nil {
+		return rollback(fmt.Errorf("policy: %w", err))
+	}
+	rep.Steps = append(rep.Steps, stepOf("policy", l.Path(l.PolicyDir, l.PolicyFile), pres))
+
+	unitDir, err := openShared(l, l.UnitDir, uid, gid)
+	if err != nil {
+		return rollback(fmt.Errorf("unit: %w", err))
+	}
+	defer func() { _ = unitDir.Close() }()
+	unitBody := unitBytes(l.OS)
+	if err := refuseInsecure(l, filepath.Join(l.UnitDir, l.UnitFile), fileWant(uid, gid, 0o644)); err != nil {
+		return rollback(fmt.Errorf("unit: %w", err))
+	}
+	ures, err := unitDir.WriteFileAtomic(l.UnitFile, unitBody, fileWant(uid, gid, 0o644))
+	if err != nil {
+		return rollback(fmt.Errorf("unit: %w", err))
+	}
+	rep.Steps = append(rep.Steps, stepOf("unit", l.Path(l.UnitDir, l.UnitFile), ures))
+	if l.OS == "linux" && cfg.Supervisor != nil && actionOf(ures) != ActionUnchanged {
+		if err := cfg.Supervisor.ReloadUnits(ctx); err != nil {
+			return rep, fmt.Errorf("reload: %w", err)
+		}
+	}
+	// Created files are now committed; do not roll them back.
+	created = nil
+	_ = created
+	return rep, nil
+}
+
+func actionOf(res securefs.Result) Action {
+	switch {
+	case res.Unchanged:
+		return ActionUnchanged
+	case res.Replaced:
+		return ActionReplace
+	default:
+		return ActionCreate
+	}
+}
+
+func stepOf(name, path string, res securefs.Result) Step {
+	act := actionOf(res)
+	return Step{Name: name, Action: act, Path: path, Detail: string(act)}
+}
+
+func unitBytes(goos string) []byte {
+	if goos == "darwin" {
+		return RenderLaunchdPlist()
+	}
+	return RenderSystemdService()
+}
+
+func fileWant(uid, gid uint32, mode os.FileMode) securefs.Want {
+	return securefs.Want{UID: uid, GID: gid, Mode: mode, Kind: securefs.KindFile, ExactMode: true, ExactGID: true}
+}
+
+func dirWant(uid, gid uint32, exact bool) securefs.Want {
+	return securefs.Want{UID: uid, GID: gid, Mode: 0o755, Kind: securefs.KindDir, ExactMode: exact, ExactGID: exact}
+}
+
+func ensure(l Layout, path string, uid, gid uint32) (securefs.Dir, bool, error) {
+	return securefs.EnsureDir(l.fsRoot(), l.rel(path), dirWant(uid, gid, true))
+}
+
+func openShared(l Layout, path string, uid, gid uint32) (securefs.Dir, error) {
+	return securefs.OpenDir(l.fsRoot(), l.rel(path), dirWant(uid, gid, false))
+}
+
+func refuseInsecure(l Layout, path string, want securefs.Want) error {
+	abs := l.abs(path)
+	if _, err := os.Lstat(abs); err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	h, err := securefs.VerifyChainFrom(l.fsRoot(), l.rel(path), want)
+	if err != nil {
+		return err
+	}
+	_ = h.Close()
+	return nil
+}
+
+func removeEmpty(l Layout, path string, uid, gid uint32) error {
+	return removeEmptyDir(l, path, uid, gid)
+}
+
+func removeAll(ctx context.Context, cfg RunConfig, purge bool) (Report, error) {
+	_ = ctx
+	var rep Report
+	l := cfg.Layout
+	uid, gid := cfg.TrustedUID, cfg.TrustedGID
+
+	// Unit first.
+	if kept, removed, err := removeIdentified(l, l.UnitDir, l.UnitFile, uid, gid, func(b []byte) (bool, string) {
+		if bytes.Equal(b, unitBytes(l.OS)) {
+			return true, ""
+		}
+		return false, "content does not match"
+	}); err != nil {
+		return rep, err
+	} else {
+		rep.Kept = append(rep.Kept, kept...)
+		if removed {
+			rep.Steps = append(rep.Steps, Step{Name: "unit", Action: "removed", Path: l.Path(l.UnitDir, l.UnitFile)})
+			if l.OS == "linux" && cfg.Supervisor != nil {
+				_ = cfg.Supervisor.ReloadUnits(ctx)
+			}
+		}
+	}
+	if kept, hash, err := removeBinary(l, uid, gid); err != nil {
+		return rep, err
+	} else {
+		rep.Kept = append(rep.Kept, kept...)
+		if hash != "" {
+			rep.BinarySHA256 = hash
+			rep.Steps = append(rep.Steps, Step{Name: "binary", Action: "removed", Detail: hash})
+		}
+	}
+	if kept, err := removePolicy(l, cfg.Host, uid, gid); err != nil {
+		return rep, err
+	} else {
+		rep.Kept = append(rep.Kept, kept...)
+	}
+	kept, err := sweepRuntime(l, uid, gid)
+	if err != nil {
+		return rep, err
+	}
+	rep.Kept = append(rep.Kept, kept...)
+	_ = removeEmptyDir(l, l.PolicyDir, uid, gid)
+	note, err := audit(l, uid, gid, purge)
+	if err != nil {
+		return rep, err
+	}
+	rep.Notes = append(rep.Notes, note)
+	return rep, nil
+}
+
+func removeIdentified(l Layout, dirPath, name string, uid, gid uint32, match func([]byte) (bool, string)) (kept []string, removed bool, err error) {
+	abs := l.Path(dirPath, name)
+	st, err := os.Lstat(abs)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, false, nil
+		}
+		return nil, false, err
+	}
+	if st.Mode()&os.ModeSymlink != 0 || !st.Mode().IsRegular() {
+		return []string{abs + " (not a regular file)"}, false, nil
+	}
+	if !owned(abs, uid) {
+		return []string{abs + " (not owned by the trusted user)"}, false, nil
+	}
+	b, err := os.ReadFile(abs)
+	if err != nil {
+		return nil, false, err
+	}
+	ok, why := match(b)
+	if !ok {
+		return []string{abs + " (" + why + ")"}, false, nil
+	}
+	d, err := openShared(l, dirPath, uid, gid)
+	if err != nil {
+		return nil, false, err
+	}
+	defer func() { _ = d.Close() }()
+	if err := d.Remove(name); err != nil {
+		return nil, false, err
+	}
+	_, _ = d.SweepTemps()
+	return nil, true, nil
+}
+
+func removeBinary(l Layout, uid, gid uint32) ([]string, string, error) {
+	dirPath, name := l.BinaryDir, l.BinaryFile
+	var kept []string
+	d, err := openShared(l, dirPath, uid, gid)
+	if err != nil {
+		return nil, "", err
+	}
+	defer func() { _ = d.Close() }()
+	names, err := d.Names()
+	if err != nil {
+		return nil, "", err
+	}
+	var sum string
+	for _, n := range names {
+		if n == name || strings.HasPrefix(n, ".") {
+			continue
+		}
+		if strings.HasPrefix(n, name) {
+			kept = append(kept, l.Path(dirPath, n)+" (name-alike)")
+		}
+	}
+	abs := l.Path(dirPath, name)
+	st, err := os.Lstat(abs)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return kept, "", nil
+		}
+		return nil, "", err
+	}
+	if !st.Mode().IsRegular() || st.Mode()&os.ModeSymlink != 0 {
+		return append(kept, abs+" (not a regular file)"), "", nil
+	}
+	if !owned(abs, uid) {
+		return append(kept, abs+" (not owned by the trusted user)"), "", nil
+	}
+	b, err := os.ReadFile(abs)
+	if err != nil {
+		return nil, "", err
+	}
+	h := sha256.Sum256(b)
+	sum = hex.EncodeToString(h[:])
+	if err := d.Remove(name); err != nil {
+		return nil, "", err
+	}
+	return kept, sum, nil
+}
+
+func removePolicy(l Layout, host helperpolicy.Host, uid, gid uint32) ([]string, error) {
+	return removeOne(l, l.PolicyDir, l.PolicyFile, uid, gid, func(b []byte) (bool, string) {
+		if _, issues := helperpolicy.Load(b, host); len(issues) > 0 {
+			return false, "content does not validate"
+		}
+		return true, ""
+	})
+}
+
+func removeOne(l Layout, dirPath, name string, uid, gid uint32, match func([]byte) (bool, string)) ([]string, error) {
+	kept, _, err := removeIdentified(l, dirPath, name, uid, gid, match)
+	if err != nil {
+		return nil, err
+	}
+	// Other files in a directory we own are reported and left in place.
+	if dirPath == l.PolicyDir {
+		d, err := openShared(l, dirPath, uid, gid)
+		if err != nil {
+			if os.IsNotExist(err) {
+				return kept, nil
+			}
+			return kept, nil
+		}
+		defer func() { _ = d.Close() }()
+		names, err := d.Names()
+		if err != nil {
+			return kept, nil
+		}
+		for _, n := range names {
+			if n == name || strings.HasPrefix(n, ".") {
+				continue
+			}
+			kept = append(kept, l.Path(dirPath, n)+" (unrelated)")
+		}
+	}
+	return kept, nil
+}
+
+func sweepRuntime(l Layout, uid, gid uint32) ([]string, error) {
+	abs := l.Path(l.RuntimeDir, "")
+	st, err := os.Lstat(abs)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	if st.Mode()&os.ModeSymlink != 0 {
+		return []string{abs + " (symlink)"}, nil
+	}
+	if !st.IsDir() {
+		return []string{abs + " (not a directory)"}, nil
+	}
+	d, err := openShared(l, l.RuntimeDir, uid, gid)
+	if err != nil {
+		return []string{abs + " (" + err.Error() + ")"}, nil
+	}
+	defer func() { _ = d.Close() }()
+	names, err := d.Names()
+	if err != nil {
+		return nil, err
+	}
+	var kept []string
+	for _, n := range names {
+		p := l.Path(l.RuntimeDir, n)
+		lst, err := os.Lstat(p)
+		if err != nil {
+			continue
+		}
+		if n == l.SocketName && lst.Mode()&os.ModeSocket != 0 && owned(p, uid) {
+			if err := d.Remove(n); err != nil {
+				return nil, err
+			}
+			continue
+		}
+		why := "unrelated"
+		if lst.Mode()&os.ModeSymlink != 0 {
+			why = "symlink"
+		} else if lst.IsDir() {
+			why = "directory"
+		} else if !owned(p, uid) {
+			why = "not owned by the trusted user"
+		}
+		kept = append(kept, p+" ("+why+")")
+	}
+	if len(kept) == 0 {
+		_ = removeEmptyDir(l, l.RuntimeDir, uid, gid)
+	}
+	return kept, nil
+}
+
+func removeEmptyDir(l Layout, path string, uid, gid uint32) error {
+	d, err := openShared(l, path, uid, gid)
+	if err != nil {
+		return err
+	}
+	names, err := d.Names()
+	_ = d.Close()
+	if err != nil || len(names) > 0 {
+		return err
+	}
+	parent := filepath.Dir(path)
+	pd, err := openShared(l, parent, uid, gid)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = pd.Close() }()
+	return pd.RemoveEmptyChild(filepath.Base(path))
+}
+
+func audit(l Layout, uid, gid uint32, purge bool) (string, error) {
+	abs := l.abs(l.AuditLog)
+	st, err := os.Lstat(abs)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return "no audit log at " + abs, nil
+		}
+		return "", err
+	}
+	if !purge {
+		return "audit log kept: " + abs, nil
+	}
+	if !st.Mode().IsRegular() || ownerUID(st) != uid {
+		return "kept: " + abs + " (not the audit log)", nil
+	}
+	parent := filepath.Dir(l.AuditLog)
+	d, err := openShared(l, parent, uid, gid)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = d.Close() }()
+	if err := d.Remove(filepath.Base(l.AuditLog)); err != nil {
+		return "", err
+	}
+	_ = removeEmptyDir(l, parent, uid, gid)
+	return "removed audit log " + abs, nil
+}
+
+func owned(path string, uid uint32) bool {
+	st, err := os.Lstat(path)
+	if err != nil {
+		return false
+	}
+	return ownerUID(st) == uid
+}
+
+func hashFile(f *os.File) (string, error) {
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		return "", err
+	}
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return "", err
+	}
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+func writeIssues(w io.Writer, issues []helperpolicy.Issue) {
+	for _, iss := range issues {
+		say(w, "%s: %s\n", iss.Field, iss.Message)
+	}
+}
+
+func say(w io.Writer, format string, args ...any) { _, _ = fmt.Fprintf(w, format, args...) }
+
+func sayln(w io.Writer, args ...any) { _, _ = fmt.Fprintln(w, args...) }
+
+// NotesText joins uninstall notes.
+func (r Report) NotesText() string { return strings.Join(r.Notes, "\n") }

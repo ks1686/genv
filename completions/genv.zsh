@@ -158,6 +158,7 @@ _genv() {
 				'start:Register the managed background updates checker'
 				'stop:Stop and unregister the managed background updates checker'
 				'status:Show managed background updates checker status'
+				'helper:Install or inspect the privileged update helper'
 			)
 			_arguments \
 				'1: :->updatescmd' \
@@ -195,6 +196,15 @@ _genv() {
 						'--lock-file=[Path to genv lock file]:path:_files' \
 						'--host=[Host name for host-specific records]:host:' \
 						'--target=[Portable target id for current schemaVersion specs]:target:'
+					;;
+				helper)
+					_arguments \
+						'1: :(status install uninstall policy)' \
+						'--json[Emit machine-readable JSON]' \
+						'--policy=[Helper policy file]:path:_files' \
+						'--policy-sha256=[SHA-256 of the policy file]' \
+						'--binary-sha256=[SHA-256 of this genv binary]' \
+						'--purge[Also remove the audit log]'
 					;;
 				esac
 				;;

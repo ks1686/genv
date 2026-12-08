@@ -91,7 +91,7 @@ _genv() {
 		local updates_sub=""
 		for ((i = 1; i < ${#COMP_WORDS[@]}; i++)); do
 			case "${COMP_WORDS[i]}" in
-			check | preflight | start | stop | status)
+			check | preflight | start | stop | status | helper)
 				updates_sub="${COMP_WORDS[i]}"
 				break
 				;;
@@ -101,7 +101,7 @@ _genv() {
 			if [[ "${cur}" == -* ]]; then
 				opts="--file"
 			else
-				mapfile -t COMPREPLY < <(compgen -W "check preflight start stop status" -- "${cur}")
+				mapfile -t COMPREPLY < <(compgen -W "check preflight start stop status helper" -- "${cur}")
 				return 0
 			fi
 		else
@@ -109,6 +109,9 @@ _genv() {
 			check) opts="--file --lock-file --json --only --skip --only-manager --skip-manager --host --target" ;;
 			preflight) opts="--file --lock-file --json --host --target --probe-sudo" ;;
 			start) opts="--file --lock-file --host --target" ;;
+			helper)
+				opts="status install uninstall policy"
+				;;
 			*) opts="" ;;
 			esac
 		fi
