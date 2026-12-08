@@ -12,7 +12,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"sync/atomic"
 
@@ -510,11 +509,15 @@ func (d Dir) SweepTemps(base string) (int, error) {
 }
 
 func listNames(fd int) ([]string, error) {
-	path := fmt.Sprintf("/proc/self/fd/%d", fd)
-	if runtime.GOOS == "darwin" {
-		path = fmt.Sprintf("/dev/fd/%d", fd)
+	// Dup so the caller's directory fd stays open. os.File.ReadDir uses
+	// fdopendir, which works on Linux and macOS. /dev/fd does not.
+	dup, err := unix.Dup(fd)
+	if err != nil {
+		return nil, err
 	}
-	entries, err := os.ReadDir(path)
+	f := os.NewFile(uintptr(dup), "dir")
+	defer func() { _ = f.Close() }()
+	entries, err := f.ReadDir(-1)
 	if err != nil {
 		return nil, err
 	}

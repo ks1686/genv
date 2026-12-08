@@ -1064,7 +1064,14 @@ func main() {
 	}
 	cmd := exec.Command("go", "build", "-o", dest, "main.go")
 	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), "GO111MODULE=off")
+	env := make([]string, 0, len(os.Environ())+1)
+	for _, e := range os.Environ() {
+		if strings.HasPrefix(e, "LD_") || strings.HasPrefix(e, "DYLD_") {
+			continue
+		}
+		env = append(env, e)
+	}
+	cmd.Env = append(env, "GO111MODULE=off")
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("build stub: %v\n%s", err, out)

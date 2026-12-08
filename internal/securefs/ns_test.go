@@ -90,7 +90,7 @@ func runInUserNamespace(t *testing.T, cmd *exec.Cmd) ([]byte, error) {
 fifo=$1
 pidfile=$2
 shift 2
-unshare -U --fork --kill-child bash -c 'echo $BASHPID > "$1"; read -r _ < "$2"; shift 2; exec "$@"' _ "$pidfile" "$fifo" "$@" &
+unshare -Um --fork --kill-child bash -c 'echo $BASHPID > "$1"; read -r _ < "$2"; shift 2; mkdir -p /tmp/genv-ns && mount -t tmpfs tmpfs /tmp/genv-ns && export TMPDIR=/tmp/genv-ns && exec "$@"' _ "$pidfile" "$fifo" "$@" &
 child=$!
 for _ in $(seq 1 100); do
   if [ -s "$pidfile" ]; then
