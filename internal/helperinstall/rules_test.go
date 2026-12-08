@@ -533,6 +533,27 @@ func TestR9Uninstall(t *testing.T) {
 	}
 }
 
+func TestLinuxMissingLockDirLeavesArtifacts(t *testing.T) {
+	env := newEnv(t)
+	env.cfg.PolicyPath = env.writePolicy()
+	env.installOK(t)
+	if err := os.RemoveAll(filepath.Join(env.root, "run")); err != nil {
+		t.Fatal(err)
+	}
+	before := tree(t, env.root)
+	var out bytes.Buffer
+	env.cfg.Stdout = &out
+	if code, _ := RunUninstall(context.Background(), env.cfg, false); code != 0 || !strings.Contains(out.String(), "nothing to remove") {
+		t.Fatalf("missing /run uninstall = %d %q", code, out.String())
+	}
+	if got := tree(t, env.root); got != before {
+		t.Fatalf("missing /run uninstall changed the tree\n got %s\nwant %s", got, before)
+	}
+	if _, err := os.Stat(env.l.Path(env.l.BinaryDir, env.l.BinaryFile)); err != nil {
+		t.Fatal("linux binary was removed while /run was absent")
+	}
+}
+
 func TestUninstallKeepsForeignManifestDir(t *testing.T) {
 	env := newEnv(t)
 	planted := filepath.Join(env.root, "opt", "planted")

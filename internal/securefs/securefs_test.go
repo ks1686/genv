@@ -435,6 +435,11 @@ func TestEnsureDirAbsoluteDarwinPaths(t *testing.T) {
 	if _, created, err := EnsureDir(root, "Library/Application Support/genv", want); err != nil || !created {
 		t.Fatalf("genv dir created %v err %v", created, err)
 	}
+	// Parent "./Library" is not absolute, so partsUnder does not remap it.
+	// pathComponents drops the dot. strings.Split does not, and 1755 is refused.
+	if _, _, err := EnsureDir(root, "./Library/PrivilegedHelperTools", want); err != nil {
+		t.Fatalf("EnsureDir ./Library/PrivilegedHelperTools: %v", err)
+	}
 }
 
 func TestPartsUnderRefusesEscape(t *testing.T) {

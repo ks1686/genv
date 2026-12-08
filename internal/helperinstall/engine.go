@@ -159,7 +159,13 @@ func RunUninstall(ctx context.Context, cfg RunConfig, purge bool) (int, Report) 
 		say(cfg.err(), "genv updates helper uninstall: not root\n")
 		return 4, Report{}
 	}
-	lock, _, code, err := holdLock(cfg, false)
+	lock, createdLockDir, code, err := holdLock(cfg, false)
+	if errors.Is(err, errLockDirAbsent) && lockDirMissingButInstalled(cfg) {
+		// The Darwin lock directory is the policy directory. Files can
+		// remain after it is deleted. Recreate it under the same checks
+		// as install, then remove it once the lock is gone.
+		lock, createdLockDir, code, err = holdLock(cfg, true)
+	}
 	if err != nil {
 		if errors.Is(err, errLockDirAbsent) {
 			sayln(cfg.out(), "nothing to remove")
@@ -210,6 +216,9 @@ func RunUninstall(ctx context.Context, cfg RunConfig, purge bool) (int, Report) 
 	for _, dir := range created {
 		_ = removeEmptyDir(cfg.Layout, dir, cfg.TrustedUID, cfg.TrustedGID)
 	}
+	if createdLockDir {
+		_ = removeEmptyDir(cfg.Layout, filepath.Dir(cfg.Layout.LockFile), cfg.TrustedUID, cfg.TrustedGID)
+	}
 	for _, k := range rep.Kept {
 		say(cfg.out(), "kept: %s\n", k)
 	}
@@ -251,6 +260,30 @@ func RunPolicyCheck(ctx context.Context, cfg RunConfig) (int, Report) {
 }
 
 var errLockDirAbsent = errors.New("lock directory is absent")
+
+// lockDirMissingButInstalled is true when the lock directory is also the
+// policy directory and a helper file is still on disk. Linux keeps the lock
+// in /run, so a missing lock directory there is left as nothing to remove.
+func lockDirMissingButInstalled(cfg RunConfig) bool {
+	if filepath.Dir(cfg.Layout.LockFile) != cfg.Layout.PolicyDir {
+		return false
+	}
+	return helperArtifactsPresent(cfg.Layout)
+}
+
+func helperArtifactsPresent(l Layout) bool {
+	for _, pair := range [][2]string{
+		{l.BinaryDir, l.BinaryFile},
+		{l.UnitDir, l.UnitFile},
+		{l.PolicyDir, l.PolicyFile},
+		{l.PolicyDir, l.CreatedFile},
+	} {
+		if _, err := os.Lstat(l.Path(pair[0], pair[1])); err == nil {
+			return true
+		}
+	}
+	return false
+}
 
 func holdLock(cfg RunConfig, createParent bool) (*securefs.Lock, bool, int, error) {
 	parent := filepath.Dir(cfg.Layout.LockFile)

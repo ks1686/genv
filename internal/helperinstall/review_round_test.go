@@ -312,34 +312,116 @@ func main() {
 	buildGoStub(t, dest, src)
 }
 
+func useStockMacSeam(t *testing.T) {
+	t.Helper()
+	origOS, origL, origF := securefsVerifyGOOS, securefsLstatAt, securefsFstatFD
+	t.Cleanup(func() {
+		securefsVerifyGOOS, securefsLstatAt, securefsFstatFD = origOS, origL, origF
+	})
+	securefsVerifyGOOS = "darwin"
+	securefsLstatAt = func(dirfd int, name string, st *unix.Stat_t) error {
+		if err := origL(dirfd, name, st); err != nil {
+			return err
+		}
+		st.Uid = 0
+		st.Gid = 0
+		if name == "Application Support" {
+			st.Gid = 80
+		}
+		return nil
+	}
+	securefsFstatFD = func(fd int, st *unix.Stat_t) error {
+		if err := origF(fd, st); err != nil {
+			return err
+		}
+		st.Uid = 0
+		st.Gid = 0
+		return nil
+	}
+}
+
+func stockMacInstall(t *testing.T, root string) (Layout, RunConfig, string) {
+	t.Helper()
+	layout, err := LayoutFor("darwin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	layout.Root = root
+	body := []byte(`{"schemaVersion":"1","caller":{"uid":501,"user":"karim"},"tracked":{"enabled":false},"restart":{"mode":"none"}}`)
+	policy := filepath.Join(root, "policy.json")
+	if err := os.WriteFile(policy, body, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	exe, err := os.CreateTemp(root, "exe")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := exe.Write([]byte("helper-binary")); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = exe.Close() })
+	sum := sha256.Sum256(body)
+	bsum := sha256.Sum256([]byte("helper-binary"))
+	cfg := RunConfig{
+		Layout:     layout,
+		Host:       stockHost(),
+		Supervisor: &stockMacSup{},
+		EUID:       0,
+		TrustedUID: 0,
+		TrustedGID: 0,
+		GOOS:       "darwin",
+		PolicyPath: policy,
+		PolicyPin:  hex.EncodeToString(sum[:]),
+		BinaryPin:  hex.EncodeToString(bsum[:]),
+		Stdout:     &bytes.Buffer{},
+		Stderr:     &bytes.Buffer{},
+		OpenExe: func() (*os.File, error) {
+			_, err := exe.Seek(0, 0)
+			return exe, err
+		},
+	}
+	pristine := tree(t, root)
+	if code, rep := RunInstall(context.Background(), cfg); code != 0 {
+		t.Fatalf("install %d %+v", code, rep)
+	}
+	return layout, cfg, pristine
+}
+
+func TestDarwinUninstallAfterPolicyDirRemoved(t *testing.T) {
+	root := stockMacTree(t, 0o755)
+	useStockMacSeam(t)
+	layout, cfg, pristine := stockMacInstall(t, root)
+	genvDir := layout.Path(layout.PolicyDir, "")
+	if err := os.RemoveAll(genvDir); err != nil {
+		t.Fatal(err)
+	}
+	bin := layout.Path(layout.BinaryDir, layout.BinaryFile)
+	plist := layout.Path(layout.UnitDir, layout.UnitFile)
+	if _, err := os.Stat(bin); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(plist); err != nil {
+		t.Fatal(err)
+	}
+	if code, rep := RunUninstall(context.Background(), cfg, false); code != 0 {
+		t.Fatalf("uninstall %d %+v", code, rep)
+	}
+	if _, err := os.Stat(bin); !os.IsNotExist(err) {
+		t.Fatal("binary still installed")
+	}
+	if _, err := os.Stat(plist); !os.IsNotExist(err) {
+		t.Fatal("plist still installed")
+	}
+	if got := tree(t, root); got != pristine {
+		t.Fatalf("partial uninstall left the tree different\n got %s\nwant %s", got, pristine)
+	}
+}
+
 func TestStockMacOSInstallStatusUninstall(t *testing.T) {
 	for _, toolsMode := range []uint32{0o755, 0o1755} {
 		t.Run(modeName(toolsMode), func(t *testing.T) {
 			root := stockMacTree(t, toolsMode)
-			origOS, origL, origF := securefsVerifyGOOS, securefsLstatAt, securefsFstatFD
-			t.Cleanup(func() {
-				securefsVerifyGOOS, securefsLstatAt, securefsFstatFD = origOS, origL, origF
-			})
-			securefsVerifyGOOS = "darwin"
-			securefsLstatAt = func(dirfd int, name string, st *unix.Stat_t) error {
-				if err := origL(dirfd, name, st); err != nil {
-					return err
-				}
-				st.Uid = 0
-				st.Gid = 0
-				if name == "Application Support" {
-					st.Gid = 80
-				}
-				return nil
-			}
-			securefsFstatFD = func(fd int, st *unix.Stat_t) error {
-				if err := origF(fd, st); err != nil {
-					return err
-				}
-				st.Uid = 0
-				st.Gid = 0
-				return nil
-			}
+			useStockMacSeam(t)
 			layout, err := LayoutFor("darwin")
 			if err != nil {
 				t.Fatal(err)
