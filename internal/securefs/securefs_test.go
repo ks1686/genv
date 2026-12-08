@@ -283,6 +283,10 @@ func TestDarwinApplicationSupportGroupWrite(t *testing.T) {
 }
 
 func TestR1OwnerMismatch(t *testing.T) {
+	if os.Getenv("GENV_HELPER_AS") == "1" {
+		createForeignEntry(t)
+		return
+	}
 	// The predicate VerifyChain uses must reject a different uid. A real
 	// second uid is covered when newuidmap can build a user namespace.
 	if !componentOwnerOK(uint32(os.Getuid()), uint32(os.Getuid())) {
