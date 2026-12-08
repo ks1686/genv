@@ -83,6 +83,10 @@ func TestR16DarwinLaunchctlVerbs(t *testing.T) {
 		}
 	}
 	unixChmodTree(t, dir)
+	// Verb coverage, not the Darwin directory exceptions. Generic rules on a real Mac too.
+	origOS := securefsVerifyGOOS
+	t.Cleanup(func() { securefsVerifyGOOS = origOS })
+	securefsVerifyGOOS = "linux"
 	logPath := filepath.Join(dir, "calls")
 	// print exits 0 so uninstall goes on to bootout. The body is not "running".
 	src := `package main
@@ -175,6 +179,9 @@ func TestDarwinDeclineLeavesTree(t *testing.T) {
 		}
 	}
 	unixChmodTree(t, dir)
+	origOS := securefsVerifyGOOS
+	t.Cleanup(func() { securefsVerifyGOOS = origOS })
+	securefsVerifyGOOS = "linux"
 	layout, err := LayoutFor("darwin")
 	if err != nil {
 		t.Fatal(err)
