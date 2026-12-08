@@ -515,6 +515,51 @@ func TestR9Uninstall(t *testing.T) {
 	if !strings.Contains(buf.String(), "kept:") {
 		t.Fatalf("kept list missing: %s", buf.String())
 	}
+
+	env7 := newEnv(t)
+	libexec := filepath.Join(env7.root, "usr", "local", "libexec")
+	if err := os.MkdirAll(libexec, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := unix.Chmod(libexec, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	env7.installOK(t)
+	if code, _ := RunUninstall(context.Background(), env7.cfg, false); code != 0 {
+		t.Fatal("pre-existing libexec uninstall failed")
+	}
+	if _, err := os.Stat(libexec); err != nil {
+		t.Fatal("pre-existing /usr/local/libexec was removed")
+	}
+}
+
+func TestUninstallKeepsForeignManifestDir(t *testing.T) {
+	env := newEnv(t)
+	planted := filepath.Join(env.root, "opt", "planted")
+	if err := os.MkdirAll(planted, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, dir := range []string{filepath.Join(env.root, "opt"), planted, filepath.Join(env.root, "etc", "genv")} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := unix.Chmod(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	manifest := filepath.Join(env.root, "etc", "genv", "created-dirs")
+	if err := os.WriteFile(manifest, []byte("/opt/planted\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := unix.Chmod(manifest, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if code, _ := RunUninstall(context.Background(), env.cfg, false); code != 0 {
+		t.Fatal("uninstall of a foreign manifest failed")
+	}
+	if _, err := os.Stat(planted); err != nil {
+		t.Fatal("uninstall removed a directory named only by a foreign manifest")
+	}
 }
 
 func TestR10NoSudo(t *testing.T) {

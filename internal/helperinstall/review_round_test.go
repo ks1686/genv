@@ -360,7 +360,7 @@ func TestStockMacOSInstallStatusUninstall(t *testing.T) {
 			t.Cleanup(func() { _ = exe.Close() })
 			sum := sha256.Sum256(body)
 			bsum := sha256.Sum256([]byte("helper-binary"))
-			var errBuf bytes.Buffer
+			var errBuf, outBuf bytes.Buffer
 			cfg := RunConfig{
 				Layout:     layout,
 				Host:       stockHost(),
@@ -372,12 +372,21 @@ func TestStockMacOSInstallStatusUninstall(t *testing.T) {
 				PolicyPath: policy,
 				PolicyPin:  hex.EncodeToString(sum[:]),
 				BinaryPin:  hex.EncodeToString(bsum[:]),
+				Stdout:     &outBuf,
 				Stderr:     &errBuf,
 				OpenExe: func() (*os.File, error) {
 					_, err := exe.Seek(0, 0)
 					return exe, err
 				},
 			}
+			pristine := tree(t, root)
+			if code, _ := RunUninstall(context.Background(), cfg, false); code != 0 || !strings.Contains(outBuf.String(), "nothing to remove") {
+				t.Fatalf("pristine uninstall = %d\nout %q\nerr %q", code, outBuf.String(), errBuf.String())
+			}
+			if got := tree(t, root); got != pristine {
+				t.Fatalf("pristine uninstall changed the tree\n got %s\nwant %s", got, pristine)
+			}
+			outBuf.Reset()
 			code, rep := RunInstall(context.Background(), cfg)
 			if code != 0 {
 				t.Fatalf("install %d %+v\n%s", code, rep, errBuf.String())
@@ -395,8 +404,19 @@ func TestStockMacOSInstallStatusUninstall(t *testing.T) {
 			if scode != 0 || st.State != StateInactive {
 				t.Fatalf("status %d %s %+v", scode, st.State, st.Components)
 			}
+			outBuf.Reset()
 			if code, rep := RunUninstall(context.Background(), cfg, false); code != 0 {
 				t.Fatalf("uninstall %d %+v\n%s", code, rep, errBuf.String())
+			}
+			if got := tree(t, root); got != pristine {
+				t.Fatalf("install plus uninstall left the tree different\n got %s\nwant %s", got, pristine)
+			}
+			outBuf.Reset()
+			if code, _ := RunUninstall(context.Background(), cfg, false); code != 0 || !strings.Contains(outBuf.String(), "nothing to remove") {
+				t.Fatalf("second uninstall = %d\nout %q\nerr %q", code, outBuf.String(), errBuf.String())
+			}
+			if got := tree(t, root); got != pristine {
+				t.Fatalf("second uninstall changed the tree\n got %s\nwant %s", got, pristine)
 			}
 			if _, err := os.Stat(filepath.Join(root, "Library", "PrivilegedHelperTools")); err != nil {
 				t.Fatal("pre-existing PrivilegedHelperTools was removed")

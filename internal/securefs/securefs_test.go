@@ -422,12 +422,31 @@ func TestEnsureDirAbsoluteDarwinPaths(t *testing.T) {
 	mustMkdir(t, filepath.Join(root, "Library"), 0o755)
 	mustMkdir(t, filepath.Join(root, "Library", "PrivilegedHelperTools"), 0o1755)
 	mustMkdir(t, filepath.Join(root, "Library", "Application Support"), 0o775)
-	want := Want{UID: 0, GID: 0, Mode: 0o755, Kind: KindDir, ExactMode: true, ExactGID: true}
-	if _, _, err := EnsureDir(root, "/Library/PrivilegedHelperTools", want); err != nil {
-		t.Fatalf("absolute PrivilegedHelperTools: %v", err)
+	if !reflectDeepEqual(pathComponents("/Library/PrivilegedHelperTools"), []string{"Library", "PrivilegedHelperTools"}) {
+		t.Fatal("pathComponents dropped the Library element")
 	}
-	if _, created, err := EnsureDir(root, "/Library/Application Support/genv", want); err != nil || !created {
-		t.Fatalf("absolute genv dir created %v err %v", created, err)
+	if !reflectDeepEqual(pathComponents("/Library/Application Support/genv"), []string{"Library", "Application Support", "genv"}) {
+		t.Fatal("pathComponents dropped an Application Support element")
+	}
+	want := Want{UID: 0, GID: 0, Mode: 0o755, Kind: KindDir, ExactMode: true, ExactGID: true}
+	if _, _, err := EnsureDir(root, "Library/PrivilegedHelperTools", want); err != nil {
+		t.Fatalf("PrivilegedHelperTools: %v", err)
+	}
+	if _, created, err := EnsureDir(root, "Library/Application Support/genv", want); err != nil || !created {
+		t.Fatalf("genv dir created %v err %v", created, err)
+	}
+}
+
+func TestPartsUnderRefusesEscape(t *testing.T) {
+	root := t.TempDir()
+	_, err := partsUnder(root, "/etc/passwd")
+	if err == nil || !strings.Contains(err.Error(), "path escapes root") {
+		t.Fatalf("partsUnder(%q, /etc/passwd) = %v", root, err)
+	}
+	inside := filepath.Join(root, "Library")
+	got, err := partsUnder(root, inside)
+	if err != nil || !reflectDeepEqual(got, []string{"Library"}) {
+		t.Fatalf("partsUnder inside root = %v %v", got, err)
 	}
 }
 

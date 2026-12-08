@@ -14,6 +14,10 @@ var sourceTimeout = 5 * time.Second
 // betweenWalks is unused on Windows.
 var betweenWalks func()
 
+func StatNoFollow(root, rel string) (uid uint32, mode os.FileMode, err error) {
+	return 0, 0, ErrUnsupported
+}
+
 func VerifyChain(path string, want Want) (Handle, error) {
 	return Handle{}, ErrUnsupported
 }

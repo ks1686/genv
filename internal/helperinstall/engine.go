@@ -161,11 +161,20 @@ func RunUninstall(ctx context.Context, cfg RunConfig, purge bool) (int, Report) 
 	}
 	lock, _, code, err := holdLock(cfg, false)
 	if err != nil {
+		if errors.Is(err, errLockDirAbsent) {
+			sayln(cfg.out(), "nothing to remove")
+			return 0, Report{}
+		}
 		say(cfg.err(), "genv updates helper uninstall: %v\n", err)
 		return code, Report{}
 	}
 	removeLock := true
-	defer func() { _ = lock.Release(removeLock) }()
+	released := false
+	defer func() {
+		if !released {
+			_ = lock.Release(removeLock)
+		}
+	}()
 	if afterLock != nil {
 		afterLock()
 	}
@@ -186,10 +195,20 @@ func RunUninstall(ctx context.Context, cfg RunConfig, purge bool) (int, Report) 
 			return 4, Report{}
 		}
 	}
-	rep, err := removeAll(ctx, cfg, purge)
+	rep, created, err := removeAll(ctx, cfg, purge)
 	if err != nil {
 		say(cfg.err(), "genv updates helper uninstall: %v\n", err)
 		return 4, rep
+	}
+	// Unlink the lock before removing empty directories. On macOS the lock
+	// file lives in the genv directory, so that directory is not empty until
+	// the lock is gone. Linux keeps the lock under /run, which is not removed.
+	if removeLock {
+		_ = lock.Release(true)
+		released = true
+	}
+	for _, dir := range created {
+		_ = removeEmptyDir(cfg.Layout, dir, cfg.TrustedUID, cfg.TrustedGID)
 	}
 	for _, k := range rep.Kept {
 		say(cfg.out(), "kept: %s\n", k)
@@ -231,11 +250,16 @@ func RunPolicyCheck(ctx context.Context, cfg RunConfig) (int, Report) {
 	return 0, Report{}
 }
 
+var errLockDirAbsent = errors.New("lock directory is absent")
+
 func holdLock(cfg RunConfig, createParent bool) (*securefs.Lock, bool, int, error) {
 	parent := filepath.Dir(cfg.Layout.LockFile)
 	created := false
 	dir, err := openShared(cfg.Layout, parent, cfg.TrustedUID, cfg.TrustedGID)
 	if err != nil {
+		if !createParent && os.IsNotExist(err) {
+			return nil, false, 0, errLockDirAbsent
+		}
 		if !createParent || !os.IsNotExist(err) {
 			return nil, false, 4, err
 		}
@@ -488,7 +512,7 @@ func removeEmpty(l Layout, path string, uid, gid uint32) error {
 	return removeEmptyDir(l, path, uid, gid)
 }
 
-func removeAll(ctx context.Context, cfg RunConfig, purge bool) (Report, error) {
+func removeAll(ctx context.Context, cfg RunConfig, purge bool) (Report, []string, error) {
 	_ = ctx
 	var rep Report
 	l := cfg.Layout
@@ -501,7 +525,7 @@ func removeAll(ctx context.Context, cfg RunConfig, purge bool) (Report, error) {
 		}
 		return false, "content does not match"
 	}); err != nil {
-		return rep, err
+		return rep, nil, err
 	} else {
 		rep.Kept = append(rep.Kept, kept...)
 		if removed {
@@ -512,7 +536,7 @@ func removeAll(ctx context.Context, cfg RunConfig, purge bool) (Report, error) {
 		}
 	}
 	if kept, hash, err := removeBinary(l, uid, gid); err != nil {
-		return rep, err
+		return rep, nil, err
 	} else {
 		rep.Kept = append(rep.Kept, kept...)
 		if hash != "" {
@@ -521,13 +545,13 @@ func removeAll(ctx context.Context, cfg RunConfig, purge bool) (Report, error) {
 		}
 	}
 	if kept, err := removePolicy(l, cfg.Host, uid, gid); err != nil {
-		return rep, err
+		return rep, nil, err
 	} else {
 		rep.Kept = append(rep.Kept, kept...)
 	}
 	kept, err := sweepRuntime(l, uid, gid)
 	if err != nil {
-		return rep, err
+		return rep, nil, err
 	}
 	rep.Kept = append(rep.Kept, kept...)
 	created, _ := readCreatedManifest(l, uid, gid)
@@ -537,32 +561,29 @@ func removeAll(ctx context.Context, cfg RunConfig, purge bool) (Report, error) {
 		}
 		return false, "content does not match"
 	}); err != nil {
-		return rep, err
-	}
-	for _, dir := range created {
-		_ = removeEmptyDir(l, dir, uid, gid)
+		return rep, nil, err
 	}
 	note, err := audit(l, uid, gid, purge)
 	if err != nil {
-		return rep, err
+		return rep, nil, err
 	}
 	rep.Notes = append(rep.Notes, note)
-	return rep, nil
+	return rep, created, nil
 }
 
 func removeIdentified(l Layout, dirPath, name string, uid, gid uint32, match func([]byte) (bool, string)) (kept []string, removed bool, err error) {
 	abs := l.Path(dirPath, name)
-	st, err := os.Lstat(abs)
+	_, mode, err := securefs.StatNoFollow(l.fsRoot(), l.rel(filepath.Join(dirPath, name)))
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil, false, nil
 		}
 		return nil, false, err
 	}
-	if st.Mode()&os.ModeSymlink != 0 || !st.Mode().IsRegular() {
+	if mode&os.ModeSymlink != 0 || !mode.IsRegular() {
 		return []string{abs + " (not a regular file)"}, false, nil
 	}
-	if !owned(abs, uid) {
+	if !owned(l, dirPath, name, uid) {
 		return []string{abs + " (not owned by the trusted user)"}, false, nil
 	}
 	b, err := securefs.ReadFileVerifiedFrom(l.fsRoot(), l.rel(filepath.Join(dirPath, name)), fileWant(uid, gid, 0o644), 1<<20)
@@ -613,17 +634,17 @@ func removeBinary(l Layout, uid, gid uint32) ([]string, string, error) {
 		}
 	}
 	abs := l.Path(dirPath, name)
-	st, err := os.Lstat(abs)
+	_, mode, err := securefs.StatNoFollow(l.fsRoot(), l.rel(filepath.Join(dirPath, name)))
 	if err != nil {
 		if os.IsNotExist(err) {
 			return kept, "", nil
 		}
 		return nil, "", err
 	}
-	if !st.Mode().IsRegular() || st.Mode()&os.ModeSymlink != 0 {
+	if !mode.IsRegular() || mode&os.ModeSymlink != 0 {
 		return append(kept, abs+" (not a regular file)"), "", nil
 	}
-	if !owned(abs, uid) {
+	if !owned(l, dirPath, name, uid) {
 		return append(kept, abs+" (not owned by the trusted user)"), "", nil
 	}
 	b, err := securefs.ReadFileVerifiedFrom(l.fsRoot(), l.rel(filepath.Join(dirPath, name)), fileWant(uid, gid, 0o755), 256<<20)
@@ -706,22 +727,22 @@ func sweepRuntime(l Layout, uid, gid uint32) ([]string, error) {
 	var kept []string
 	for _, n := range names {
 		p := l.Path(l.RuntimeDir, n)
-		lst, err := os.Lstat(p)
+		seen, mode, err := securefs.StatNoFollow(l.fsRoot(), l.rel(filepath.Join(l.RuntimeDir, n)))
 		if err != nil {
 			continue
 		}
-		if n == l.SocketName && lst.Mode()&os.ModeSocket != 0 && owned(p, uid) {
+		if n == l.SocketName && mode&os.ModeSocket != 0 && seen == uid {
 			if err := d.Remove(n); err != nil {
 				return nil, err
 			}
 			continue
 		}
 		why := "unrelated"
-		if lst.Mode()&os.ModeSymlink != 0 {
+		if mode&os.ModeSymlink != 0 {
 			why = "symlink"
-		} else if lst.IsDir() {
+		} else if mode.IsDir() {
 			why = "directory"
-		} else if !owned(p, uid) {
+		} else if seen != uid {
 			why = "not owned by the trusted user"
 		}
 		kept = append(kept, p+" ("+why+")")
@@ -779,12 +800,9 @@ func audit(l Layout, uid, gid uint32, purge bool) (string, error) {
 	return "removed audit log " + abs, nil
 }
 
-func owned(path string, uid uint32) bool {
-	st, err := os.Lstat(path)
-	if err != nil {
-		return false
-	}
-	return ownerUID(st) == uid
+func owned(l Layout, dir, name string, uid uint32) bool {
+	seen, _, err := securefs.StatNoFollow(l.fsRoot(), l.rel(filepath.Join(dir, name)))
+	return err == nil && seen == uid
 }
 
 func hashFile(f *os.File) (string, error) {

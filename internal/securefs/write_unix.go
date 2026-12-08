@@ -435,7 +435,7 @@ func tempName(name string) (string, error) {
 // Remove unlinks a regular file or socket. Symlinks, directories and fifos stay.
 func (d Dir) Remove(name string) error {
 	var st unix.Stat_t
-	if err := unix.Fstatat(d.fd, name, &st, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+	if err := lstatAt(d.fd, name, &st); err != nil {
 		if err == unix.ENOENT {
 			return nil
 		}

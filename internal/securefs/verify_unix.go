@@ -335,16 +335,74 @@ func partsUnder(root, p string) ([]string, error) {
 	if p == "" || p == "." {
 		return nil, nil
 	}
-	// A production absolute path and the same path under a Layout.Root fixture
-	// must produce the same components. A path that really lives inside root
-	// stays relative to root.
+	// An absolute path inside a private root is relative to that root.
+	// An absolute path outside it is refused. Root "/" keeps the absolute components.
 	if filepath.IsAbs(p) && root != "/" && root != "" {
 		rel, err := filepath.Rel(root, p)
-		if err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-			return pathComponents(rel), nil
+		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			return nil, fmt.Errorf("%w: path escapes root", ErrInsecure)
 		}
+		return pathComponents(rel), nil
 	}
 	return pathComponents(p), nil
+}
+
+// StatNoFollow returns the owner and mode of rel under root. It uses the same
+// lstat seam as VerifyChain, so a test that presents root ownership is seen
+// by uninstall as well as by the walk.
+func StatNoFollow(root, rel string) (uid uint32, mode os.FileMode, err error) {
+	if root == "" {
+		root = "/"
+	}
+	parts, err := partsUnder(root, rel)
+	if err != nil {
+		return 0, 0, err
+	}
+	if len(parts) == 0 {
+		return 0, 0, fmt.Errorf("%w: empty path", ErrInsecure)
+	}
+	dirfd, err := unix.Open(root, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return 0, 0, err
+	}
+	for i, name := range parts {
+		if name == ".." {
+			_ = unix.Close(dirfd)
+			return 0, 0, fmt.Errorf("%w: path escapes root", ErrInsecure)
+		}
+		if i == len(parts)-1 {
+			var st unix.Stat_t
+			err = lstatAt(dirfd, name, &st)
+			_ = unix.Close(dirfd)
+			if err != nil {
+				return 0, 0, err
+			}
+			return st.Uid, fileModeOf(&st), nil
+		}
+		next, oerr := unix.Openat(dirfd, name, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+		_ = unix.Close(dirfd)
+		if oerr != nil {
+			return 0, 0, oerr
+		}
+		dirfd = next
+	}
+	_ = unix.Close(dirfd)
+	return 0, 0, fmt.Errorf("%w: empty path", ErrInsecure)
+}
+
+func fileModeOf(st *unix.Stat_t) os.FileMode {
+	m := os.FileMode(modeOf(st) & 0o777)
+	switch modeOf(st) & unix.S_IFMT {
+	case unix.S_IFDIR:
+		m |= os.ModeDir
+	case unix.S_IFLNK:
+		m |= os.ModeSymlink
+	case unix.S_IFSOCK:
+		m |= os.ModeSocket
+	case unix.S_IFIFO:
+		m |= os.ModeNamedPipe
+	}
+	return m
 }
 
 // relativize interprets a symlink target against the walk root.
