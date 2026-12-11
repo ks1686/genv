@@ -185,11 +185,10 @@ func applyHelperDelegations(ctx context.Context, logger *slog.Logger, skipped []
 	}
 
 	out.Skipped = append(out.Skipped, leftover...)
-	if len(out.Upgraded) > 0 && lf != nil && lockPath != "" {
+	// Mutate the in-memory lock only. The caller (updatesRunOnceBody) already
+	// holds genvfile.LockMutation and is responsible for WriteLock.
+	if len(out.Upgraded) > 0 && lf != nil {
 		applyHelperLockVersions(lf, out.Upgraded)
-		if err := genvfile.WriteLock(lockPath, lf); err != nil {
-			out.Errors = append(out.Errors, err)
-		}
 	}
 	return out
 }

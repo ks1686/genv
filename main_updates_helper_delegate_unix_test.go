@@ -84,6 +84,9 @@ func TestApplyHelperDelegations_applied(t *testing.T) {
 	if len(out.Skipped) != 0 {
 		t.Fatalf("skipped=%v", out.Skipped)
 	}
+	if lf.Packages[0].InstalledVersion == "" {
+		t.Fatal("in-memory lock version was not updated")
+	}
 }
 
 func TestApplyHelperDelegations_deferredAndDenied(t *testing.T) {
