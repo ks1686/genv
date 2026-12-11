@@ -312,3 +312,20 @@ func itoa(u uint32) string {
 	b, _ := json.Marshal(u)
 	return string(b)
 }
+
+func TestNewRejectsMissingPolicy(t *testing.T) {
+	env := newServeEnv(t)
+	_, err := New(Config{
+		Layout:     env.layout,
+		Host:       env.host,
+		TrustedUID: env.uid,
+		TrustedGID: env.gid,
+		PolicyPath: "/no/such-genv-policy.json",
+	})
+	if err == nil {
+		t.Fatal("expected missing policy to fail before listen")
+	}
+	if !strings.Contains(err.Error(), "policy") {
+		t.Fatalf("err=%v", err)
+	}
+}

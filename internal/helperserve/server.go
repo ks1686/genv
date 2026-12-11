@@ -87,6 +87,12 @@ func New(cfg Config) (*Server, error) {
 		// Production-style absolute path; Layout.Rel maps it under Root in tests.
 		cfg.PolicyPath = filepath.Join(cfg.Layout.PolicyDir, cfg.Layout.PolicyFile)
 	}
+	// Fail closed before binding: a missing/unreadable policy must not leave a
+	// listening socket that accepts then denies forever (and must not hang CI
+	// when someone invokes serve with a bad --policy as root).
+	if _, err := loadPolicyConfig(cfg); err != nil {
+		return nil, fmt.Errorf("policy: %w", err)
+	}
 
 	rt, _, err := securefs.EnsureDir(cfg.Layout.FSRoot(), cfg.Layout.Rel(cfg.Layout.RuntimeDir), securefs.Want{
 		UID: cfg.TrustedUID, GID: cfg.TrustedGID, Mode: 0o755, Kind: securefs.KindDir, ExactMode: true, ExactGID: true,
@@ -256,16 +262,20 @@ func defaultRestart(goos string) func(context.Context, string) error {
 }
 
 func (s *Server) loadPolicy() (helperpolicy.Validated, error) {
+	return loadPolicyConfig(s.cfg)
+}
+
+func loadPolicyConfig(cfg Config) (helperpolicy.Validated, error) {
 	want := securefs.Want{
-		UID: s.cfg.TrustedUID, GID: s.cfg.TrustedGID, Mode: 0o644,
+		UID: cfg.TrustedUID, GID: cfg.TrustedGID, Mode: 0o644,
 		Kind: securefs.KindFile, ExactMode: true, ExactGID: true,
 	}
-	rel := s.cfg.Layout.Rel(s.cfg.PolicyPath)
-	data, err := securefs.ReadFileVerifiedFrom(s.cfg.Layout.FSRoot(), rel, want, helperpolicy.MaxPolicyBytes)
+	rel := cfg.Layout.Rel(cfg.PolicyPath)
+	data, err := securefs.ReadFileVerifiedFrom(cfg.Layout.FSRoot(), rel, want, helperpolicy.MaxPolicyBytes)
 	if err != nil {
 		return helperpolicy.Validated{}, err
 	}
-	pol, issues := helperpolicy.Load(data, s.cfg.Host)
+	pol, issues := helperpolicy.Load(data, cfg.Host)
 	if len(issues) > 0 {
 		return helperpolicy.Validated{}, fmt.Errorf("%s: %s", issues[0].Field, issues[0].Message)
 	}

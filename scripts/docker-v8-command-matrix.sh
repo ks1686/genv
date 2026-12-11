@@ -474,9 +474,11 @@ run_matrix() {
 	assert_eq "updates helper usage" "$code" "1" "$err"
 	run updates helper serve
 	assert_eq "updates helper serve requires --policy" "$code" "1" "$err"
+	# The Arch matrix container is root. A successful serve binds the unix
+	# socket and blocks until SIGTERM — never invoke serve with --policy here.
+	# Missing-policy must fail fast before Accept (unit/plist misconfig).
 	run updates helper serve --policy /no/such-genv-policy.json
-	# Matrix container is not root; serve must refuse before binding.
-	assert_eq "updates helper serve refuses non-root" "$code" "4" "$err"
+	assert_eq "updates helper serve missing policy fails fast" "$code" "4" "$err"
 	run updates helper policy check /no/such-genv-policy.json
 	assert_eq "updates helper policy check missing file" "$code" "3" "$err"
 
