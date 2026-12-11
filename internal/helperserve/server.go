@@ -19,7 +19,6 @@ import (
 	"github.com/ks1686/genv/internal/helperinstall"
 	"github.com/ks1686/genv/internal/helperpolicy"
 	"github.com/ks1686/genv/internal/securefs"
-	"golang.org/x/sys/unix"
 )
 
 const (
@@ -240,9 +239,6 @@ func (s *Server) loadPolicy() (helperpolicy.Validated, error) {
 		Kind: securefs.KindFile, ExactMode: true, ExactGID: true,
 	}
 	rel := s.cfg.Layout.Rel(s.cfg.PolicyPath)
-	if filepath.IsAbs(s.cfg.PolicyPath) && s.cfg.Layout.Root != "" && s.cfg.Layout.Root != "/" {
-		// PolicyPath may already be under Root via Path(); Rel handles that.
-	}
 	data, err := securefs.ReadFileVerifiedFrom(s.cfg.Layout.FSRoot(), rel, want, helperpolicy.MaxPolicyBytes)
 	if err != nil {
 		return helperpolicy.Validated{}, err
@@ -263,9 +259,4 @@ func (s *Server) holdUpdateLock() (*securefs.Lock, error) {
 	}
 	defer func() { _ = dir.Close() }()
 	return securefs.AcquireLock(dir, updateLockName, s.cfg.TrustedUID)
-}
-
-// unlinkSocketAt is used by tests.
-func unlinkSocketAt(path string) {
-	_ = unix.Unlink(path)
 }

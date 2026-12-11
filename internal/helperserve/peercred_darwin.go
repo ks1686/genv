@@ -3,7 +3,6 @@
 package helperserve
 
 import (
-	"fmt"
 	"net"
 
 	"golang.org/x/sys/unix"
@@ -31,8 +30,4 @@ func peerUID(conn *net.UnixConn) (uint32, error) {
 		return 0, opErr
 	}
 	return uid, nil
-}
-
-func peerUIDUnsupported() error {
-	return fmt.Errorf("peer credentials unavailable")
 }

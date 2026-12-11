@@ -21,7 +21,7 @@ import (
 func TestServeRejectionTable(t *testing.T) {
 	env := newServeEnv(t)
 	srv := env.start(t)
-	defer srv.Close()
+	defer func() { _ = srv.Close() }()
 
 	call := func(req Request) Response {
 		t.Helper()
@@ -63,9 +63,9 @@ func TestServeRejectionTable(t *testing.T) {
 	})
 
 	t.Run("wrong uid", func(t *testing.T) {
-		env.peerUID = env.uid + 1
+		env.setPeer(env.uid + 1)
 		resp := call(Request{V: 1, Op: OpPing})
-		env.peerUID = env.uid
+		env.setPeer(env.uid)
 		if resp.OK || resp.Result != ResultDenied || !strings.Contains(resp.Reason, "uid") {
 			t.Fatalf("%+v", resp)
 		}
@@ -88,7 +88,7 @@ func TestServeRejectionTable(t *testing.T) {
 	})
 
 	t.Run("out of window deferred", func(t *testing.T) {
-		env.now = time.Date(2026, 1, 5, 12, 0, 0, 0, time.UTC) // monday noon; window is sun 02-04
+		env.setNow(time.Date(2026, 1, 5, 12, 0, 0, 0, time.UTC)) // monday noon; window is sun 02-04
 		resp := call(Request{
 			V: 1, Op: OpApplyTracked, Manager: "pacman", Packages: []string{"nginx"},
 		})
@@ -98,7 +98,7 @@ func TestServeRejectionTable(t *testing.T) {
 	})
 
 	t.Run("apply tracked", func(t *testing.T) {
-		env.now = time.Date(2026, 1, 4, 3, 0, 0, 0, time.UTC) // sunday 03:00 UTC
+		env.setNow(time.Date(2026, 1, 4, 3, 0, 0, 0, time.UTC)) // sunday 03:00 UTC
 		resp := call(Request{
 			V: 1, Op: OpApplyTracked, Manager: "pacman", Packages: []string{"nginx"},
 		})
@@ -113,7 +113,7 @@ func TestServeRejectionTable(t *testing.T) {
 	})
 
 	t.Run("lock contention", func(t *testing.T) {
-		env.now = time.Date(2026, 1, 4, 3, 0, 0, 0, time.UTC)
+		env.setNow(time.Date(2026, 1, 4, 3, 0, 0, 0, time.UTC))
 		block := make(chan struct{})
 		release := make(chan struct{})
 		env.runHook = func([]string) {
@@ -246,6 +246,18 @@ func newServeEnv(t *testing.T) *serveEnv {
 	}
 }
 
+func (e *serveEnv) setPeer(uid uint32) {
+	e.mu.Lock()
+	e.peerUID = uid
+	e.mu.Unlock()
+}
+
+func (e *serveEnv) setNow(now time.Time) {
+	e.mu.Lock()
+	e.now = now
+	e.mu.Unlock()
+}
+
 func (e *serveEnv) start(t *testing.T) *Server {
 	t.Helper()
 	cfg := Config{
@@ -254,8 +266,16 @@ func (e *serveEnv) start(t *testing.T) *Server {
 		TrustedUID: e.uid,
 		TrustedGID: e.gid,
 		PolicyPath: filepath.Join(e.layout.PolicyDir, e.layout.PolicyFile),
-		Now:        func() time.Time { return e.now },
-		PeerUID:    func(*net.UnixConn) (uint32, error) { return e.peerUID, nil },
+		Now: func() time.Time {
+			e.mu.Lock()
+			defer e.mu.Unlock()
+			return e.now
+		},
+		PeerUID: func(*net.UnixConn) (uint32, error) {
+			e.mu.Lock()
+			defer e.mu.Unlock()
+			return e.peerUID, nil
+		},
 		Run: func(ctx context.Context, argv []string) error {
 			e.mu.Lock()
 			e.ran = append(e.ran, append([]string(nil), argv...))
