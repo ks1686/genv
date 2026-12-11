@@ -6,12 +6,14 @@ All notable changes to this project will be documented in this file.
 
 ### Security
 
+- Build with Go 1.26.12 and `golang.org/x/net` v0.64.0, which fix excessive CPU in IDNA/`httputil` trailer handling and an HTTPS-proxy HTTP/2 authority pooling issue (GO-2026-7051, GO-2026-7052, GO-2026-7049).
 - Build with Go 1.26.11, which fixes an HTTP/1 server panic when MaxBytesReader sets `Connection: close` while a handler writes headers (GO-2026-6859).
 - Build with Go 1.26.10, which distrusts compromised intermediate certificates in `crypto/x509` (GO-2026-6809).
 - `github.com/klauspost/compress` is v1.20.4, which fixes a panic on two-block zstd frames (GO-2026-6865).
 
 ### Added
 
+- `genv updates helper serve` / `enable` / `disable` complete the privileged helper runtime (#248 part 2): a root unix-socket daemon authenticates the peer UID, reloads policy on every request, enforces maintenance windows (deferred outside the window), serializes updates with a flock, runs only `pacman`/`apt`/`dnf` allowlisted tracked packages or an optional code-chosen system upgrade, restarts only listed services, and appends credential-redacted JSONL audit events. `enable`/`disable` flip systemd/launchd; install still does not auto-enable. The per-user timer still does not call the helper (part 3). Windows prints not supported and exits 4.
 - `genv updates helper` installs and inspects a privileged update helper (Linux systemd, macOS launchd). `policy check` validates the policy file. `install` copies genv to a root-owned path and writes an inert unit or plist (launchd `Disabled` true, no systemd enable). `uninstall` removes those files and keeps the audit log unless `--purge`. The per-user timer stays tracked-packages-only and does not call the helper. Windows prints not supported and exits 4. (#248)
 - `genv updates preflight` reports the effective unattended policy for tracked packages (eligible, deferred, excluded, unknown) before a timer is enabled. It does not refresh indexes, install or upgrade anything, prompt, or write the spec or lock. `--probe-sudo` runs the same non-interactive `sudo -n true` probe the scheduler uses. A check-only timer is not described as automatic upgrading. (#249)
 

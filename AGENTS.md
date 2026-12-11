@@ -86,7 +86,7 @@ Adapters are registered in priority order in `internal/adapter/adapter.go` (`var
 | File | Purpose |
 |------|---------|
 | `main.go` | CLI entry point and manual command dispatch (`main.go:81-127`) |
-| `go.mod` | Module: `github.com/ks1686/genv`, Go 1.26.11 |
+| `go.mod` | Module: `github.com/ks1686/genv`, Go 1.26.12 |
 | `Makefile` | Build, test, CI, lint, benchmark targets |
 | `schema/v8/genv.json` | JSON Schema mirror for v8 (Go `ParseAndValidate` is authoritative) |
 | `.goreleaser.yml` | Release build configuration |
@@ -117,7 +117,7 @@ make fmt                      # gofmt -w .
 
 ## Coding Conventions
 
-- **Go version**: 1.26.11 (see `go.mod`)
+- **Go version**: 1.26.12 (see `go.mod`)
 - **Error handling**: Return `error` values; wrap with context using `fmt.Errorf("...: %w", err)`
 - **Logging**: Use `log/slog` for structured logging; never `fmt.Println` in library code
 - **Tests**: Table-driven tests with `t.Run`. Use `testing/fstest` for filesystem mocks where possible.
@@ -168,7 +168,7 @@ opt-in convenience and is not configured in this repository.
 
 ## Learned Workspace Facts
 
-- `genv updates helper` is separate from the per-user timer. The timer stays tracked-packages-only and must not call the helper. PR 1 of #248 installs inert files only: no `serve`, no enable, no bootstrap, no load, no start, no systemd `.wants` link, and the launchd plist is `Disabled` true. Install requires euid 0 already and never invokes sudo or writes sudoers. On macOS the lock file and the future socket directory live under `/Library/Application Support/genv/` (not `/var/run`, which is group-writable). Linux keeps them under `/run`.
+- `genv updates helper` is separate from the per-user timer. The timer stays tracked-packages-only and must not call the helper until #248 part 3. Part 1 installs files without enabling; part 2 adds `serve` (peer-UID auth, policy reload, windows→deferred, pacman/apt/dnf only, audit JSONL), plus `enable`/`disable`. Install still requires euid 0 already and never invokes sudo or writes sudoers. Socket: Linux `/run/genv-updates-helper/sock`, Darwin `/Library/Application Support/genv/run/sock`. Audit: `/var/log/genv/updates-helper.jsonl` (stock `/var/log` 0775 root:syslog is accepted so the audit dir can be created).
 - `genv updates preflight` reports the scheduler's effective unattended policy for tracked packages (eligible, deferred, excluded, unknown) without refreshing indexes, querying managers, prompting, or writing the spec or lock. It reads `updates.*` through the same filter mapping as `__run-once` and classifies elevation with `resolver.RequiresElevationUnattended`. Whether an update exists is not checked. OS and firmware steps stay out of scope for the timer. `--probe-sudo` is the only path that runs the scheduler's `sudo -n true` probe.
 - `genv upgrade` and `genv updates check` share the tracked-package upgrade planner; index-based managers refresh once (`IndexRefresher.PlanRefresh`) before outdated detection (`Filters.All` false / `OutdatedLister`). `--all` still refreshes. A failed refresh or ListOutdated keeps that manager's packages rather than silently skipping them. `OutdatedLister` covers brew/linuxbrew, mas, bun, npm/pnpm/yarn, uv/pipx, pip-user, volta, cargo, winget/scoop/choco, pacman/paru/yay, apt/dnf/apk, snap, and vscode (prefers `cursor` on PATH, else `code`; newest stable; pre-release gallery versions are ignored because `--install-extension --force` cannot install them); mas also implements `BatchUpgrader`. `genv upgrade` then runs named system/firmware steps (`internal/upgrade` runner). On Windows the system step uses WUA COM via PowerShell: map ResultCodes to readable errors, treat SucceededWithErrors as soft success unless a per-update result is Failed, document elevation (do not auto-elevate). `genv updates check` / the timer / `updates.autoApply` stay tracked-packages-only and must not grow those OS/firmware steps. `__run-once` is non-interactive: Unix refresh/apply uses `sudo -n`; unelevated Windows skips mutating winget/choco (and paru/yay) instead of UAC. Elevation skips are logged, not apply errors. Interactive `apply`/`upgrade` may still sudo or UAC; system-scope external installs elevate the staging write on that path and refuse elevation unattended. Follow-up slices add rustup, editors, containers, and other extra tools to `upgrade` only.
 - Darwin GitHub Release / Homebrew binaries use Developer ID Application signing and App Store Connect notarization (`APPLE_API_KEY_ID` / `APPLE_API_ISSUER_ID` / `APPLE_API_KEY_PATH`); local codesign on this Mac uses Apple Development only—do not use Development for Gatekeeper / Homebrew / notarized distribution. Never commit `.p8` / `.p12` / private keys; human-readable identity notes live in `~/.appstoreconnect/IDENTITY.md`. Treat GitHub Release + Homebrew as release success; AUR SSH publish may fail—do not re-run the full Release workflow after GoReleaser publishes (`already_exists`); use aur-only repair instead.

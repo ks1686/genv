@@ -80,6 +80,15 @@ func (l Layout) Path(dir, name string) string {
 	return l.abs(p)
 }
 
+// FSRoot is the securefs root ("/" in production, a private tree in tests).
+func (l Layout) FSRoot() string { return l.fsRoot() }
+
+// Rel returns path relative to FSRoot for securefs walks.
+func (l Layout) Rel(path string) string { return l.rel(path) }
+
+// Abs returns the absolute filesystem path for a production-style absolute path.
+func (l Layout) Abs(path string) string { return l.abs(path) }
+
 func (l Layout) abs(p string) string {
 	if l.Root == "" || l.Root == "/" {
 		return p

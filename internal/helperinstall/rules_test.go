@@ -1087,6 +1087,16 @@ func (f *fakeSup) DeactivateAndForget(context.Context) error {
 	f.Calls = append(f.Calls, "disable --now", "reset-failed")
 	return f.DeactivateErr
 }
+func (f *fakeSup) Enable(context.Context) error {
+	f.Calls = append(f.Calls, "enable --now")
+	f.Active = true
+	return nil
+}
+func (f *fakeSup) Disable(context.Context) error {
+	f.Calls = append(f.Calls, "disable --now")
+	f.Active = false
+	return nil
+}
 
 type envFixture struct {
 	root     string

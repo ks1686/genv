@@ -199,7 +199,7 @@ _genv() {
 					;;
 				helper)
 					_arguments \
-						'1: :(status install uninstall policy)' \
+						'1: :(status install uninstall policy serve enable disable)' \
 						'--json[Emit machine-readable JSON]' \
 						'--policy=[Helper policy file]:path:_files' \
 						'--policy-sha256=[SHA-256 of the policy file]' \
