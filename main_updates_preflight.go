@@ -95,6 +95,12 @@ func updatesPreflightCmd(args []string) int {
 
 	header := collectPreflightHeader(*file, lockPath, activeTarget, f)
 	header.privilege = preflightPrivilege(*probeSudo)
+	sock, reachable, helperNote := probeHelperReachable(context.Background())
+	header.helper = &output.PreflightHelper{
+		Reachable: reachable,
+		Socket:    redactPreflight(sock),
+		Note:      redactPreflight(helperNote),
+	}
 	filters := updatesWorkerFilters(f.Updates)
 	report := upgrade.BuildPreflight(upgrade.PreflightOptions{
 		Spec:      f,
@@ -224,6 +230,7 @@ type preflightHeader struct {
 	detail     string
 	note       string
 	privilege  upgrade.PrivilegeState
+	helper     *output.PreflightHelper
 	statusErr  string
 }
 
@@ -357,6 +364,7 @@ func preflightResult(header preflightHeader, filters output.UpgradeFilters, repo
 		},
 		Filters:   redactPreflightFilters(filters),
 		Privilege: string(header.privilege),
+		Helper:    header.helper,
 		Scope:     upgrade.ScopeTracked,
 		ScopeNote: upgrade.ScopeNote,
 		Update:    upgrade.UpdateNotChecked,
@@ -409,6 +417,16 @@ func printPreflightHuman(w io.Writer, result output.PreflightResult) {
 	fprintf(w, "target: %s\n", result.Target)
 	fprintf(w, "identity: user=%s euid=%s supervisor=%s\n", result.Identity.User, result.Identity.Euid, result.Identity.Supervisor)
 	fprintf(w, "privilege: %s\n", result.Privilege)
+	if result.Helper != nil {
+		fprintf(w, "helper: reachable=%t", result.Helper.Reachable)
+		if result.Helper.Socket != "" {
+			fprintf(w, " socket=%s", result.Helper.Socket)
+		}
+		fPrintln(w)
+		if result.Helper.Note != "" {
+			fPrintln(w, result.Helper.Note)
+		}
+	}
 	fprintf(w, "scheduler: registered=%t enabled=%t executing=%t interval=%s mode=%s notify=%t\n",
 		result.Scheduler.Registered, result.Scheduler.Enabled, result.Scheduler.Executing, result.Scheduler.Interval, result.Scheduler.Mode, result.Scheduler.Notify)
 	fprintf(w, "filters: only=%s skip=%s onlyManagers=%s skipManagers=%s\n",
