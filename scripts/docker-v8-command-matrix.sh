@@ -470,6 +470,13 @@ run_matrix() {
 	assert_contains "updates preflight names the worker reason" "$err" "updates block is missing"
 	assert_contains "updates preflight says the worker would not run" "$err" "would not run"
 
+	run updates helper
+	assert_eq "updates helper usage" "$code" "1" "$err"
+	run updates helper serve
+	assert_eq "updates helper serve is not a command yet" "$code" "1" "$err"
+	run updates helper policy check /no/such-genv-policy.json
+	assert_eq "updates helper policy check missing file" "$code" "3" "$err"
+
 	run updates status
 	if [[ "$code" -eq 0 || "$code" -eq 4 ]]; then
 		record PASS "updates status (exit $code)"

@@ -235,7 +235,7 @@ function script:Get-GenvCompletions {
 			return (& $completeCandidates -Candidates $flags)
 		}
 		{ $_ -in 'updates' } {
-			$updatesSubs = @('check', 'preflight', 'start', 'stop', 'status')
+			$updatesSubs = @('check', 'preflight', 'start', 'stop', 'status', 'helper')
 			$updatesSub = $after | Where-Object { $updatesSubs -contains $_ } | Select-Object -First 1
 			if (-not $updatesSub -and $WordToComplete -notlike '-*') {
 				return (& $completeCandidates -Candidates $updatesSubs -ResultType 'ParameterValue')
@@ -244,6 +244,7 @@ function script:Get-GenvCompletions {
 				'check' { $flags = @('--file', '--lock-file', '--json', '--only', '--skip', '--only-manager', '--skip-manager', '--host', '--target') }
 				'preflight' { $flags = @('--file', '--lock-file', '--json', '--host', '--target', '--probe-sudo') }
 				'start' { $flags = @('--file', '--lock-file', '--host', '--target') }
+				'helper' { $flags = @('status', 'install', 'uninstall', 'policy', '--json', '--policy', '--policy-sha256', '--binary-sha256', '--purge') }
 				default { $flags = @() }
 			}
 			return (& $completeCandidates -Candidates $flags)

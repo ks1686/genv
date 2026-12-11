@@ -32,6 +32,8 @@ func updatesCmd(args []string) int {
 		return updatesStopCmd(args[1:])
 	case "status":
 		return updatesStatusCmd(args[1:])
+	case "helper":
+		return updatesHelperCmd(args[1:])
 	case "__run-once":
 		return updatesRunOnceCmd(args[1:])
 	default:
@@ -41,7 +43,7 @@ func updatesCmd(args []string) int {
 }
 
 func printUpdatesUsage() {
-	fPrintln(os.Stderr, "usage: genv updates <check|preflight|start|stop|status> [flags]")
+	fPrintln(os.Stderr, "usage: genv updates <check|preflight|start|stop|status|helper> [flags]")
 	fPrintln(os.Stderr)
 	fPrintln(os.Stderr, "subcommands:")
 	fPrintln(os.Stderr, "  check      Plan available updates for genv-tracked packages only")
@@ -49,6 +51,7 @@ func printUpdatesUsage() {
 	fPrintln(os.Stderr, "  start      Register the managed background updates checker")
 	fPrintln(os.Stderr, "  stop       Stop and unregister the managed background updates checker")
 	fPrintln(os.Stderr, "  status     Show managed background updates checker status")
+	fPrintln(os.Stderr, "  helper     Install or inspect the privileged update helper")
 }
 
 func updatesCheckCmd(args []string) int {

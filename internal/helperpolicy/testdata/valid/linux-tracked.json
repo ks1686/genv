@@ -1,0 +1,15 @@
+{
+  "schemaVersion": "1",
+  "description": "arch app server, tracked packages only",
+  "caller": { "uid": 1000, "user": "karim" },
+  "tracked": {
+    "enabled": true,
+    "managers": ["pacman", "apt", "dnf"],
+    "packages": ["nginx", "openssl", "postgresql"]
+  },
+  "system": { "enabled": false },
+  "windows": [
+    { "days": ["sun"], "start": "02:00", "end": "04:00", "timeZone": "America/New_York" }
+  ],
+  "restart": { "mode": "services", "services": ["nginx.service", "getty@tty1.service"] }
+}

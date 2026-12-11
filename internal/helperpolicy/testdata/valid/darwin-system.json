@@ -1,0 +1,10 @@
+{
+  "schemaVersion": "1",
+  "caller": { "uid": 501, "user": "karim" },
+  "tracked": { "enabled": false },
+  "system": { "enabled": true },
+  "windows": [
+    { "days": ["sat"], "start": "03:00", "end": "05:00", "timeZone": "UTC" }
+  ],
+  "restart": { "mode": "none" }
+}

@@ -12,6 +12,7 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
+- `genv updates helper` installs and inspects a privileged update helper (Linux systemd, macOS launchd). `policy check` validates the policy file. `install` copies genv to a root-owned path and writes an inert unit or plist (launchd `Disabled` true, no systemd enable). `uninstall` removes those files and keeps the audit log unless `--purge`. The per-user timer stays tracked-packages-only and does not call the helper. Windows prints not supported and exits 4. (#248)
 - `genv updates preflight` reports the effective unattended policy for tracked packages (eligible, deferred, excluded, unknown) before a timer is enabled. It does not refresh indexes, install or upgrade anything, prompt, or write the spec or lock. `--probe-sudo` runs the same non-interactive `sudo -n true` probe the scheduler uses. A check-only timer is not described as automatic upgrading. (#249)
 
 ### Fixed
