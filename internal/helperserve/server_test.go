@@ -187,8 +187,9 @@ type serveEnv struct {
 	peerUID uint32
 	now     time.Time
 	mu      sync.Mutex
-	ran     [][]string
-	runHook func([]string)
+	ran      [][]string
+	runHook  func([]string)
+	lookPath func(string) (string, error)
 }
 
 func newServeEnv(t *testing.T) *serveEnv {
@@ -276,6 +277,7 @@ func (e *serveEnv) start(t *testing.T) *Server {
 			defer e.mu.Unlock()
 			return e.peerUID, nil
 		},
+		LookPath: e.lookPath,
 		Run: func(ctx context.Context, argv []string) error {
 			e.mu.Lock()
 			e.ran = append(e.ran, append([]string(nil), argv...))

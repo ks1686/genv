@@ -58,6 +58,31 @@ func TestHelperCLIUnknownAndNotRoot(t *testing.T) {
 	if strings.Contains(err, `{"reboot":true}`) {
 		t.Fatalf("leaked policy body: %s", err)
 	}
+	err = captureStderr(t, func() {
+		if code := updatesCmd([]string{"helper", "enable", "extra"}); code != exitUsage {
+			t.Fatalf("enable extra = %d", code)
+		}
+	})
+	_ = err
+	errEnable := captureStderr(t, func() {
+		if code := updatesCmd([]string{"helper", "enable"}); code != exitLogic {
+			t.Fatalf("enable as non-root = %d", code)
+		}
+	})
+	if !strings.Contains(errEnable, "run as root") {
+		t.Fatalf("enable stderr %q", errEnable)
+	}
+	errDisable := captureStderr(t, func() {
+		if code := updatesCmd([]string{"helper", "disable"}); code != exitLogic {
+			t.Fatalf("disable as non-root = %d", code)
+		}
+	})
+	if !strings.Contains(errDisable, "run as root") {
+		t.Fatalf("disable stderr %q", errDisable)
+	}
+	if code := updatesCmd([]string{"helper", "disable", "x"}); code != exitUsage {
+		t.Fatalf("disable extra = %d", code)
+	}
 }
 
 func TestHelperPolicyCheckJSONAfterFile(t *testing.T) {

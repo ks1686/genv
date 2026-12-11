@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"golang.org/x/sys/unix"
 )
 
 func TestWriteAPICoverage(t *testing.T) {
@@ -85,5 +87,66 @@ func TestWriteAPICoverage(t *testing.T) {
 	}
 	if err := parent.RemoveIfEmpty(); err == nil {
 		t.Fatal("removed a directory that still has a parent outside the fixture")
+	}
+}
+
+func TestAppendFile(t *testing.T) {
+	uid := uint32(os.Getuid())
+	gid := uint32(os.Getgid())
+	root := t.TempDir()
+	mustMkdir(t, root, 0o755)
+	d, _, err := EnsureDir(root, "log", Want{UID: uid, GID: gid, Mode: 0o755, Kind: KindDir, ExactMode: true, ExactGID: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = d.Close() })
+	if err := d.AppendFile("../x", []byte("a\n"), uid, gid); err == nil {
+		t.Fatal("slash name accepted")
+	}
+	if err := d.AppendFile("audit.jsonl", []byte("one\n"), uid, gid); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.AppendFile("audit.jsonl", []byte("two\n"), uid, gid); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(filepath.Join(root, "log", "audit.jsonl"))
+	if err != nil || string(got) != "one\ntwo\n" {
+		t.Fatalf("got %q %v", got, err)
+	}
+	st, err := os.Stat(filepath.Join(root, "log", "audit.jsonl"))
+	if err != nil || st.Mode().Perm() != 0o600 {
+		t.Fatalf("mode %v %v", st, err)
+	}
+	// Existing 0644 file is tightened to 0600 on append.
+	loose := filepath.Join(root, "log", "loose.jsonl")
+	if err := os.WriteFile(loose, []byte("x\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.AppendFile("loose.jsonl", []byte("y\n"), uid, gid); err != nil {
+		t.Fatal(err)
+	}
+	st, err = os.Stat(loose)
+	if err != nil || st.Mode().Perm() != 0o600 {
+		t.Fatalf("tightened mode %v %v", st, err)
+	}
+	if err := d.AppendFile("loose.jsonl", []byte("z\n"), uid, gid+1); err == nil {
+		t.Fatal("wrong gid accepted")
+	}
+}
+
+func TestLogDirRelaxModes(t *testing.T) {
+	st := unix.Stat_t{Uid: 0, Gid: 0, Mode: unix.S_IFDIR | 0o755}
+	relax, ok, err := logDirRelax("darwin", "log", []string{"var"}, &st)
+	if err != nil || !ok || relax.group {
+		t.Fatalf("755 %+v ok %v err %v", relax, ok, err)
+	}
+	st.Mode = unix.S_IFDIR | 0o700
+	_, ok, err = logDirRelax("linux", "log", []string{"var"}, &st)
+	if err == nil || !ok {
+		t.Fatalf("bad mode ok %v err %v", ok, err)
+	}
+	_, ok, err = logDirRelax("windows", "log", []string{"var"}, &st)
+	if ok || err != nil {
+		t.Fatalf("windows %+v %v", ok, err)
 	}
 }

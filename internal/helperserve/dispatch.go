@@ -124,7 +124,7 @@ func (s *Server) applySystem(ctx context.Context, peer uint32, pol helperpolicy.
 	if !p.System.Enabled {
 		resp.Result = ResultDenied
 		resp.Reason = "system scope disabled"
-		s.audit(peer, reqOp(OpApplySystem), resp.Result, resp.Reason, nil)
+		s.audit(peer, OpApplySystem, resp.Result, resp.Reason, nil)
 		return resp
 	}
 	inWindow, err := p.WindowContains(s.cfg.Now())
@@ -150,8 +150,6 @@ func (s *Server) applySystem(ctx context.Context, peer uint32, pol helperpolicy.
 	}
 	return s.runMutating(ctx, peer, pol, OpApplySystem, plans, map[string]any{"system": true})
 }
-
-func reqOp(op string) string { return op }
 
 func (s *Server) runMutating(ctx context.Context, peer uint32, pol helperpolicy.Validated, op string, plans [][]string, detail map[string]any) Response {
 	resp := Response{V: ProtocolVersion, Op: op}
@@ -249,6 +247,3 @@ func intersect(want, allow []string) []string {
 	}
 	return out
 }
-
-// DenyReason is exported for tests asserting denial text.
-func DenyReason(resp Response) string { return resp.Reason }
