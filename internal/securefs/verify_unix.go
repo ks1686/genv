@@ -248,7 +248,7 @@ func walk(rootfd int, rootPath string, parts []string, want Want, follow bool) (
 				_ = unix.Close(dirfd)
 				return Handle{}, nil, fmt.Errorf("%w: %s is not a directory", ErrInsecure, name)
 			}
-			relax, err := darwinDirRelax(verifyGOOS, name, resolved, &st)
+			relax, err := stockDirRelax(verifyGOOS, name, resolved, &st)
 			if err != nil {
 				_ = unix.Close(dirfd)
 				return Handle{}, nil, err
@@ -272,7 +272,7 @@ func walk(rootfd int, rootPath string, parts []string, want Want, follow bool) (
 			resolved = append(resolved, name)
 			continue
 		}
-		relax, err := darwinDirRelax(verifyGOOS, name, resolved, &st)
+		relax, err := stockDirRelax(verifyGOOS, name, resolved, &st)
 		if err != nil {
 			_ = unix.Close(dirfd)
 			return Handle{}, nil, err
@@ -461,56 +461,89 @@ func checkIntermediateStat(st *unix.Stat_t, want Want, relax dirRelax) error {
 	return nil
 }
 
-// dirRelax records a Darwin stock-directory exception. Zero means the
-// generic rules.
+// dirRelax records a stock-directory exception. Zero means the generic rules.
 type dirRelax struct {
 	group  bool
 	sticky bool
+}
+
+// stockDirRelax accepts the documented stock OS directories and nothing else.
+func stockDirRelax(goos, name string, parents []string, st *unix.Stat_t) (dirRelax, error) {
+	if r, ok, err := darwinDirRelax(goos, name, parents, st); ok || err != nil {
+		return r, err
+	}
+	r, _, err := logDirRelax(goos, name, parents, st)
+	return r, err
 }
 
 // darwinDirRelax accepts two stock macOS directories and nothing else.
 // Application Support is root:admin (gid 80), mode 0755 or 0775.
 // PrivilegedHelperTools is root:wheel (gid 0), mode 0755 or 1755.
 // Any other owner, group, mode, path, or OS is not an exception.
-func darwinDirRelax(goos, name string, parents []string, st *unix.Stat_t) (dirRelax, error) {
+func darwinDirRelax(goos, name string, parents []string, st *unix.Stat_t) (dirRelax, bool, error) {
 	if len(parents) != 1 || parents[0] != "Library" {
-		return dirRelax{}, nil
+		return dirRelax{}, false, nil
 	}
 	if name != "Application Support" && name != "PrivilegedHelperTools" {
-		return dirRelax{}, nil
+		return dirRelax{}, false, nil
 	}
 	if goos != "darwin" {
-		return dirRelax{}, nil
+		return dirRelax{}, false, nil
 	}
 	if st.Uid != 0 {
-		return dirRelax{}, fmt.Errorf("%w: %s owner", ErrInsecure, name)
+		return dirRelax{}, true, fmt.Errorf("%w: %s owner", ErrInsecure, name)
 	}
 	mode := modeOf(st) & 0o7777
 	switch name {
 	case "Application Support":
 		if st.Gid != 80 {
-			return dirRelax{}, fmt.Errorf("%w: %s group", ErrInsecure, name)
+			return dirRelax{}, true, fmt.Errorf("%w: %s group", ErrInsecure, name)
 		}
 		switch mode {
 		case 0o755:
-			return dirRelax{}, nil
+			return dirRelax{}, true, nil
 		case 0o775:
-			return dirRelax{group: true}, nil
+			return dirRelax{group: true}, true, nil
 		default:
-			return dirRelax{}, fmt.Errorf("%w: %s mode", ErrInsecure, name)
+			return dirRelax{}, true, fmt.Errorf("%w: %s mode", ErrInsecure, name)
 		}
 	default:
 		if st.Gid != 0 {
-			return dirRelax{}, fmt.Errorf("%w: %s group", ErrInsecure, name)
+			return dirRelax{}, true, fmt.Errorf("%w: %s group", ErrInsecure, name)
 		}
 		switch mode {
 		case 0o755:
-			return dirRelax{}, nil
+			return dirRelax{}, true, nil
 		case 0o1755:
-			return dirRelax{sticky: true}, nil
+			return dirRelax{sticky: true}, true, nil
 		default:
-			return dirRelax{}, fmt.Errorf("%w: %s mode", ErrInsecure, name)
+			return dirRelax{}, true, fmt.Errorf("%w: %s mode", ErrInsecure, name)
 		}
+	}
+}
+
+// logDirRelax accepts stock /var/log (and Darwin /private/var/log). Ubuntu
+// often uses 0775 root:syslog; without this exception EnsureDir cannot create
+// /var/log/genv for the helper audit log.
+func logDirRelax(goos, name string, parents []string, st *unix.Stat_t) (dirRelax, bool, error) {
+	if name != "log" || len(parents) == 0 || parents[len(parents)-1] != "var" {
+		return dirRelax{}, false, nil
+	}
+	if goos != "linux" && goos != "darwin" {
+		return dirRelax{}, false, nil
+	}
+	// Stock /var/log is root-owned. A non-root tree (tests) is not this exception;
+	// fall through to the ordinary ownership checks against Want.UID.
+	if st.Uid != 0 {
+		return dirRelax{}, false, nil
+	}
+	switch modeOf(st) & 0o7777 {
+	case 0o755:
+		return dirRelax{}, true, nil
+	case 0o775:
+		return dirRelax{group: true}, true, nil
+	default:
+		return dirRelax{}, true, fmt.Errorf("%w: %s mode", ErrInsecure, name)
 	}
 }
 

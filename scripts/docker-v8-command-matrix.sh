@@ -473,7 +473,10 @@ run_matrix() {
 	run updates helper
 	assert_eq "updates helper usage" "$code" "1" "$err"
 	run updates helper serve
-	assert_eq "updates helper serve is not a command yet" "$code" "1" "$err"
+	assert_eq "updates helper serve requires --policy" "$code" "1" "$err"
+	run updates helper serve --policy /no/such-genv-policy.json
+	# Matrix container is not root; serve must refuse before binding.
+	assert_eq "updates helper serve refuses non-root" "$code" "4" "$err"
 	run updates helper policy check /no/such-genv-policy.json
 	assert_eq "updates helper policy check missing file" "$code" "3" "$err"
 

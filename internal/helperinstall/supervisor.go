@@ -152,6 +152,49 @@ func (s *execSupervisor) DeactivateAndForget(ctx context.Context) error {
 	return err
 }
 
+func (s *execSupervisor) Enable(ctx context.Context) error {
+	if s.kind == "launchd" {
+		if _, err := s.run(ctx, "enable", "system/"+s.label); err != nil {
+			return err
+		}
+		// bootstrap fails when already loaded; print then kickstart in that case.
+		_, err := s.run(ctx, "print", "system/"+s.label)
+		if err != nil {
+			if errors.Is(err, errSupervisorTimeout) {
+				return err
+			}
+			plist := "/Library/LaunchDaemons/genv.updates-helper.plist"
+			if _, err := s.run(ctx, "bootstrap", "system", plist); err != nil {
+				return err
+			}
+		}
+		_, err = s.run(ctx, "kickstart", "-k", "system/"+s.label)
+		return err
+	}
+	_, err := s.run(ctx, "enable", "--now", s.label)
+	return err
+}
+
+func (s *execSupervisor) Disable(ctx context.Context) error {
+	if s.kind == "launchd" {
+		_, err := s.run(ctx, "print", "system/"+s.label)
+		if err == nil {
+			if _, err := s.run(ctx, "bootout", "system/"+s.label); err != nil {
+				return err
+			}
+		} else if errors.Is(err, errSupervisorTimeout) {
+			return err
+		}
+		_, err = s.run(ctx, "disable", "system/"+s.label)
+		return err
+	}
+	if _, err := s.run(ctx, "disable", "--now", s.label); err != nil {
+		return err
+	}
+	_, err := s.run(ctx, "reset-failed", s.label)
+	return err
+}
+
 func (s *execSupervisor) Inspect(ctx context.Context) (SupervisorState, error) {
 	var st SupervisorState
 	if s.kind == "launchd" {

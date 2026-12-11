@@ -148,9 +148,61 @@ func RunInstall(ctx context.Context, cfg RunConfig) (int, Report) {
 		}
 	}
 	say(cfg.out(), "state: inactive\n")
-	say(cfg.out(), "activation is not part of this version; run `genv updates helper enable` once it ships\n")
+	say(cfg.out(), "run `genv updates helper enable` as root to activate the helper\n")
 	rep.State = StateInactive
 	return 0, rep
+}
+
+// RunEnable activates the installed helper after a status check.
+func RunEnable(ctx context.Context, cfg RunConfig) (int, Report) {
+	if cfg.EUID != 0 {
+		say(cfg.err(), "genv updates helper enable: not root\n")
+		return 4, Report{}
+	}
+	st, code := RunStatus(ctx, cfg)
+	if code != 0 {
+		say(cfg.err(), "genv updates helper enable: refuse while status is %s\n", st.State)
+		return code, Report{State: st.State}
+	}
+	switch st.State {
+	case StateInactive, StateActive:
+		// ok
+	default:
+		say(cfg.err(), "genv updates helper enable: refuse while status is %s\n", st.State)
+		return 4, Report{State: st.State}
+	}
+	if cfg.Supervisor == nil {
+		say(cfg.err(), "genv updates helper enable: no supervisor\n")
+		return 4, Report{}
+	}
+	if err := cfg.Supervisor.Available(ctx); err != nil {
+		say(cfg.err(), "genv updates helper enable: %v\n", err)
+		return 4, Report{}
+	}
+	if err := cfg.Supervisor.Enable(ctx); err != nil {
+		say(cfg.err(), "genv updates helper enable: %v\n", err)
+		return 4, Report{}
+	}
+	say(cfg.out(), "state: active\n")
+	return 0, Report{State: StateActive}
+}
+
+// RunDisable deactivates the installed helper.
+func RunDisable(ctx context.Context, cfg RunConfig) (int, Report) {
+	if cfg.EUID != 0 {
+		say(cfg.err(), "genv updates helper disable: not root\n")
+		return 4, Report{}
+	}
+	if cfg.Supervisor == nil {
+		say(cfg.err(), "genv updates helper disable: no supervisor\n")
+		return 4, Report{}
+	}
+	if err := cfg.Supervisor.Disable(ctx); err != nil {
+		say(cfg.err(), "genv updates helper disable: %v\n", err)
+		return 4, Report{}
+	}
+	say(cfg.out(), "state: inactive\n")
+	return 0, Report{State: StateInactive}
 }
 
 // RunUninstall removes helper files. The audit log is kept unless purge is set.

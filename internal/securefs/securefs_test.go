@@ -378,19 +378,24 @@ func TestAbsoluteDarwinPathComponents(t *testing.T) {
 		t.Fatalf("EnsureDir parents of %s: parent %q name %q components %v", support, parent, name, pathComponents(parent))
 	}
 	stTools := unix.Stat_t{Uid: 0, Gid: 0, Mode: unix.S_IFDIR | 0o1755}
-	relax, err := darwinDirRelax("darwin", "PrivilegedHelperTools", pathComponents("/Library"), &stTools)
-	if err != nil || !relax.sticky {
-		t.Fatalf("1755 tools relax %+v err %v", relax, err)
+	relax, ok, err := darwinDirRelax("darwin", "PrivilegedHelperTools", pathComponents("/Library"), &stTools)
+	if err != nil || !ok || !relax.sticky {
+		t.Fatalf("1755 tools relax %+v ok %v err %v", relax, ok, err)
 	}
 	stSupport := unix.Stat_t{Uid: 0, Gid: 80, Mode: unix.S_IFDIR | 0o775}
-	relax, err = darwinDirRelax("darwin", "Application Support", pathComponents("/Library"), &stSupport)
-	if err != nil || !relax.group {
-		t.Fatalf("0775 support relax %+v err %v", relax, err)
+	relax, ok, err = darwinDirRelax("darwin", "Application Support", pathComponents("/Library"), &stSupport)
+	if err != nil || !ok || !relax.group {
+		t.Fatalf("0775 support relax %+v ok %v err %v", relax, ok, err)
 	}
 	// An unnormalized absolute parent is ["", "Library"] and is not the exception.
-	bad, badErr := darwinDirRelax("darwin", "PrivilegedHelperTools", []string{"", "Library"}, &stTools)
-	if badErr == nil && bad.sticky {
+	bad, badOK, badErr := darwinDirRelax("darwin", "PrivilegedHelperTools", []string{"", "Library"}, &stTools)
+	if badOK || (badErr == nil && bad.sticky) {
 		t.Fatal("empty parent element was treated as Library")
+	}
+	stLog := unix.Stat_t{Uid: 0, Gid: 4, Mode: unix.S_IFDIR | 0o775}
+	relax, ok, err = logDirRelax("linux", "log", []string{"var"}, &stLog)
+	if err != nil || !ok || !relax.group {
+		t.Fatalf("0775 /var/log relax %+v ok %v err %v", relax, ok, err)
 	}
 }
 

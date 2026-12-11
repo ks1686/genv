@@ -1,0 +1,271 @@
+//go:build unix
+
+package helperserve
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/ks1686/genv/internal/helperinstall"
+	"github.com/ks1686/genv/internal/helperpolicy"
+	"github.com/ks1686/genv/internal/securefs"
+	"golang.org/x/sys/unix"
+)
+
+const (
+	maxRequestBytes = 64 << 10
+	updateLockName  = "update.lock"
+	socketMode      = 0o666
+)
+
+// Config is the serve process configuration. Tests inject Layout.Root and fakes.
+type Config struct {
+	Layout     helperinstall.Layout
+	Host       helperpolicy.Host
+	TrustedUID uint32
+	TrustedGID uint32
+	PolicyPath string
+	Now        func() time.Time
+	LookPath   func(string) (string, error)
+	Run        func(ctx context.Context, argv []string) error
+	Restart    func(ctx context.Context, unit string) error
+	PeerUID    func(conn *net.UnixConn) (uint32, error)
+	Listen     func(network, address string) (net.Listener, error)
+}
+
+// Server is the long-running privileged helper.
+type Server struct {
+	cfg    Config
+	ln     net.Listener
+	socket string
+}
+
+// ListenAndServe binds the unix socket and serves until ctx is cancelled.
+func ListenAndServe(ctx context.Context, cfg Config) error {
+	s, err := New(cfg)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = s.Close() }()
+	return s.Serve(ctx)
+}
+
+// New prepares the runtime directory and binds the socket.
+func New(cfg Config) (*Server, error) {
+	if cfg.Now == nil {
+		cfg.Now = time.Now
+	}
+	if cfg.LookPath == nil {
+		cfg.LookPath = exec.LookPath
+	}
+	if cfg.Run == nil {
+		cfg.Run = defaultRun
+	}
+	if cfg.Restart == nil {
+		cfg.Restart = defaultRestart(cfg.Layout.OS)
+	}
+	if cfg.PeerUID == nil {
+		cfg.PeerUID = peerUID
+	}
+	if cfg.Listen == nil {
+		cfg.Listen = net.Listen
+	}
+	if cfg.PolicyPath == "" {
+		// Production-style absolute path; Layout.Rel maps it under Root in tests.
+		cfg.PolicyPath = filepath.Join(cfg.Layout.PolicyDir, cfg.Layout.PolicyFile)
+	}
+
+	rt, _, err := securefs.EnsureDir(cfg.Layout.FSRoot(), cfg.Layout.Rel(cfg.Layout.RuntimeDir), securefs.Want{
+		UID: cfg.TrustedUID, GID: cfg.TrustedGID, Mode: 0o755, Kind: securefs.KindDir, ExactMode: true, ExactGID: true,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("runtime: %w", err)
+	}
+	_ = rt.Close()
+
+	sock := cfg.Layout.Path(cfg.Layout.RuntimeDir, cfg.Layout.SocketName)
+	_ = os.Remove(sock)
+
+	ln, err := cfg.Listen("unix", sock)
+	if err != nil {
+		return nil, err
+	}
+	if err := os.Chmod(sock, socketMode); err != nil {
+		_ = ln.Close()
+		_ = os.Remove(sock)
+		return nil, err
+	}
+	return &Server{cfg: cfg, ln: ln, socket: sock}, nil
+}
+
+// Serve accepts connections until ctx is done.
+func (s *Server) Serve(ctx context.Context) error {
+	go func() {
+		<-ctx.Done()
+		_ = s.ln.Close()
+	}()
+	for {
+		conn, err := s.ln.Accept()
+		if err != nil {
+			if ctx.Err() != nil || errors.Is(err, net.ErrClosed) {
+				return nil
+			}
+			return err
+		}
+		uc, ok := conn.(*net.UnixConn)
+		if !ok {
+			_ = conn.Close()
+			continue
+		}
+		go s.handle(ctx, uc)
+	}
+}
+
+// Close releases the listener and removes the socket path.
+func (s *Server) Close() error {
+	var err error
+	if s.ln != nil {
+		err = s.ln.Close()
+	}
+	if s.socket != "" {
+		_ = os.Remove(s.socket)
+	}
+	return err
+}
+
+// SocketPath returns the bound socket path.
+func (s *Server) SocketPath() string { return s.socket }
+
+func (s *Server) handle(ctx context.Context, conn *net.UnixConn) {
+	defer func() { _ = conn.Close() }()
+	_ = conn.SetDeadline(time.Now().Add(60 * time.Second))
+
+	uid, err := s.cfg.PeerUID(conn)
+	if err != nil {
+		_ = writeResponse(conn, Response{V: ProtocolVersion, OK: false, Result: ResultDenied, Reason: "peer credentials unavailable"})
+		return
+	}
+
+	br := bufio.NewReaderSize(conn, maxRequestBytes+1)
+	raw, err := br.ReadBytes('\n')
+	if err != nil && !errors.Is(err, io.EOF) {
+		_ = writeResponse(conn, Response{V: ProtocolVersion, OK: false, Result: ResultFailed, Reason: "read failed"})
+		return
+	}
+	raw = bytesTrimSpace(raw)
+	if len(raw) == 0 || len(raw) > maxRequestBytes {
+		_ = writeResponse(conn, Response{V: ProtocolVersion, OK: false, Result: ResultDenied, Reason: "invalid request"})
+		return
+	}
+	req, err := decodeRequest(raw)
+	if err != nil {
+		_ = writeResponse(conn, Response{V: ProtocolVersion, OK: false, Result: ResultDenied, Reason: capReason(err.Error())})
+		return
+	}
+	resp := s.dispatch(ctx, uid, req)
+	_ = writeResponse(conn, resp)
+}
+
+func writeResponse(w io.Writer, resp Response) error {
+	if resp.V == 0 {
+		resp.V = ProtocolVersion
+	}
+	b, err := json.Marshal(resp)
+	if err != nil {
+		return err
+	}
+	_, err = w.Write(append(b, '\n'))
+	return err
+}
+
+func bytesTrimSpace(b []byte) []byte {
+	return []byte(strings.TrimSpace(string(b)))
+}
+
+func capReason(s string) string {
+	if len(s) > 200 {
+		return s[:200]
+	}
+	return s
+}
+
+func defaultRun(ctx context.Context, argv []string) error {
+	if len(argv) == 0 {
+		return fmt.Errorf("empty argv")
+	}
+	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
+	cmd.Env = []string{"PATH=/usr/sbin:/usr/bin:/sbin:/bin", "LANG=C"}
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		msg := strings.TrimSpace(string(out))
+		if msg == "" {
+			return err
+		}
+		if len(msg) > 200 {
+			msg = msg[:200]
+		}
+		return fmt.Errorf("%w: %s", err, msg)
+	}
+	return nil
+}
+
+func defaultRestart(goos string) func(context.Context, string) error {
+	return func(ctx context.Context, unit string) error {
+		if err := safeService(unit); err != nil {
+			return err
+		}
+		var argv []string
+		if goos == "darwin" {
+			argv = []string{"launchctl", "kickstart", "-k", "system/" + unit}
+		} else {
+			argv = []string{"systemctl", "restart", unit}
+		}
+		return defaultRun(ctx, argv)
+	}
+}
+
+func (s *Server) loadPolicy() (helperpolicy.Validated, error) {
+	want := securefs.Want{
+		UID: s.cfg.TrustedUID, GID: s.cfg.TrustedGID, Mode: 0o644,
+		Kind: securefs.KindFile, ExactMode: true, ExactGID: true,
+	}
+	rel := s.cfg.Layout.Rel(s.cfg.PolicyPath)
+	if filepath.IsAbs(s.cfg.PolicyPath) && s.cfg.Layout.Root != "" && s.cfg.Layout.Root != "/" {
+		// PolicyPath may already be under Root via Path(); Rel handles that.
+	}
+	data, err := securefs.ReadFileVerifiedFrom(s.cfg.Layout.FSRoot(), rel, want, helperpolicy.MaxPolicyBytes)
+	if err != nil {
+		return helperpolicy.Validated{}, err
+	}
+	pol, issues := helperpolicy.Load(data, s.cfg.Host)
+	if len(issues) > 0 {
+		return helperpolicy.Validated{}, fmt.Errorf("%s: %s", issues[0].Field, issues[0].Message)
+	}
+	return pol, nil
+}
+
+func (s *Server) holdUpdateLock() (*securefs.Lock, error) {
+	dir, err := securefs.OpenDir(s.cfg.Layout.FSRoot(), s.cfg.Layout.Rel(s.cfg.Layout.RuntimeDir), securefs.Want{
+		UID: s.cfg.TrustedUID, GID: s.cfg.TrustedGID, Mode: 0o755, Kind: securefs.KindDir,
+	})
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = dir.Close() }()
+	return securefs.AcquireLock(dir, updateLockName, s.cfg.TrustedUID)
+}
+
+// unlinkSocketAt is used by tests.
+func unlinkSocketAt(path string) {
+	_ = unix.Unlink(path)
+}

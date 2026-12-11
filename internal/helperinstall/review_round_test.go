@@ -517,6 +517,8 @@ func (stockMacSup) Available(context.Context) error                  { return ni
 func (stockMacSup) Inspect(context.Context) (SupervisorState, error) { return SupervisorState{}, nil }
 func (stockMacSup) ReloadUnits(context.Context) error                { return nil }
 func (stockMacSup) DeactivateAndForget(context.Context) error        { return nil }
+func (stockMacSup) Enable(context.Context) error                     { return nil }
+func (stockMacSup) Disable(context.Context) error                    { return nil }
 
 func stockHost() helperpolicy.Host {
 	return helperpolicy.Host{

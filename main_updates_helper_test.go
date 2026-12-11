@@ -14,7 +14,18 @@ import (
 
 func TestHelperCLIUnknownAndNotRoot(t *testing.T) {
 	if code := updatesCmd([]string{"helper", "serve"}); code != exitUsage {
-		t.Fatalf("serve = %d, want usage", code)
+		t.Fatalf("serve without --policy = %d, want usage", code)
+	}
+	if code := updatesCmd([]string{"helper", "nosuch"}); code != exitUsage {
+		t.Fatalf("unknown = %d, want usage", code)
+	}
+	errServe := captureStderr(t, func() {
+		if code := updatesCmd([]string{"helper", "serve", "--policy", filepath.Join(t.TempDir(), "p.json")}); code != exitLogic {
+			t.Fatalf("serve as non-root = %d", code)
+		}
+	})
+	if !strings.Contains(errServe, "must run as root") {
+		t.Fatalf("serve stderr %q", errServe)
 	}
 	err := captureStderr(t, func() {
 		if code := updatesCmd([]string{"helper", "install", "--policy", "x", "--yes"}); code != exitUsage {

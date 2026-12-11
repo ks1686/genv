@@ -80,7 +80,7 @@ func EnsureDir(root, path string, want Want) (Dir, bool, error) {
 			_ = parent.Close()
 			return Dir{}, false, fmt.Errorf("%w: %s exists and is not a directory", ErrInsecure, name)
 		}
-		relax, rerr := darwinDirRelax(verifyGOOS, name, pathComponents(parentPath), &st)
+		relax, rerr := stockDirRelax(verifyGOOS, name, pathComponents(parentPath), &st)
 		if rerr != nil {
 			_ = parent.Close()
 			return Dir{}, false, rerr
@@ -158,6 +158,54 @@ func splitParent(path string) (string, string) {
 
 // WriteFileAtomic writes data via a temp file in this directory and renames it
 // over name. A non-regular name is refused.
+// AppendFile appends data to name inside d. The file is created 0600 when
+// absent. Symlinks and foreign-owned files are refused.
+func (d Dir) AppendFile(name string, data []byte, uid, gid uint32) error {
+	if name == "" || strings.Contains(name, "/") || name == "." || name == ".." {
+		return fmt.Errorf("%w: append name", ErrInsecure)
+	}
+	fd, err := unix.Openat(d.fd, name, unix.O_CREAT|unix.O_APPEND|unix.O_WRONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0o600)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = unix.Close(fd) }()
+	var st unix.Stat_t
+	if err := unix.Fstat(fd, &st); err != nil {
+		return err
+	}
+	if st.Mode&unix.S_IFMT != unix.S_IFREG {
+		return fmt.Errorf("%w: %s", ErrNotRegular, name)
+	}
+	if st.Uid != uid {
+		return fmt.Errorf("%w: %s owner", ErrInsecure, name)
+	}
+	if st.Mode&0o7777 != 0o600 {
+		if err := unix.Fchmod(fd, 0o600); err != nil {
+			return err
+		}
+	}
+	if st.Gid != gid {
+		if err := fchownExact(fd, uid, gid); err != nil {
+			return err
+		}
+	}
+	acl, aerr := hasACL(fd)
+	if aerr != nil {
+		return aerr
+	}
+	if acl {
+		return fmt.Errorf("%w: ACL", ErrInsecure)
+	}
+	n, err := unix.Write(fd, data)
+	if err != nil {
+		return err
+	}
+	if n != len(data) {
+		return io.ErrShortWrite
+	}
+	return unix.Fsync(fd)
+}
+
 func (d Dir) WriteFileAtomic(name string, data []byte, want Want) (Result, error) {
 	return d.WriteStreamAtomic(name, bytes.NewReader(data), want, "")
 }
