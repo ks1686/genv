@@ -187,6 +187,20 @@ func updatesRunOnceBody(ctx context.Context, logger *slog.Logger, f *schema.Genv
 
 	diagnostics := newUpdatesDiagnosticWriter(updatesDiagnosticLimit)
 	runResult := updatesRunUpgrade(ctx, upgrade.UpgradeRunOptions{Plan: plan, Lock: lf, LockPath: lockPath, Stdin: strings.NewReader(""), Stdout: io.Discard, Stderr: diagnostics, ExternalMode: externalpkg.ExecutionUnattended, Unattended: true, SourceRoot: sourceRootForSpec(file, f)})
+	// Elevation-skipped pacman/apt/dnf packages may be delegated to the
+	// privileged helper when it is installed and enabled. Root policy is
+	// still the authority; the timer never requests apply-system.
+	helperOut := applyHelperDelegations(ctx, logger, runResult.Skipped, plan.Actions, lf, lockPath)
+	if len(helperOut.Upgraded) > 0 {
+		runResult.Upgraded = append(runResult.Upgraded, helperOut.Upgraded...)
+		// LockMutation is held for this whole body; RunUpgrade already wrote
+		// once, so persist helper version bumps under the same guard.
+		if err := genvfile.WriteLock(lockPath, lf); err != nil {
+			runResult.LockWriteError = err
+		}
+	}
+	runResult.Skipped = append(helperOut.Skipped, helperOut.Deferred...)
+	runResult.Errors = append(runResult.Errors, helperOut.Errors...)
 	matchedErrors := make([]bool, len(runResult.Errors))
 	for _, failure := range runResult.Failures {
 		sanitizedIDs := make([]string, len(failure.IDs))
