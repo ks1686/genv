@@ -57,8 +57,8 @@ func TestRunEnableDisable(t *testing.T) {
 
 type errSup struct {
 	fakeSup
-	availErr  error
-	enableErr error
+	availErr   error
+	enableErr  error
 	disableErr error
 }
 

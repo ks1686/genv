@@ -178,15 +178,15 @@ func TestPlanSystem(t *testing.T) {
 }
 
 type serveEnv struct {
-	t       *testing.T
-	root    string
-	layout  helperinstall.Layout
-	host    helperpolicy.Host
-	uid     uint32
-	gid     uint32
-	peerUID uint32
-	now     time.Time
-	mu      sync.Mutex
+	t        *testing.T
+	root     string
+	layout   helperinstall.Layout
+	host     helperpolicy.Host
+	uid      uint32
+	gid      uint32
+	peerUID  uint32
+	now      time.Time
+	mu       sync.Mutex
 	ran      [][]string
 	runHook  func([]string)
 	lookPath func(string) (string, error)
