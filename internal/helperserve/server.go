@@ -185,12 +185,9 @@ func (s *Server) handle(ctx context.Context, conn *net.UnixConn) {
 	defer func() { _ = conn.Close() }()
 	_ = conn.SetDeadline(time.Now().Add(readDeadline))
 
-	uid, err := s.cfg.PeerUID(conn)
-	if err != nil {
-		_ = writeResponse(conn, Response{V: ProtocolVersion, OK: false, Result: ResultDenied, Reason: "peer credentials unavailable"})
-		return
-	}
-
+	// Read the framed request before peercred deny/close. Clients Write then
+	// Read; answering peercred failure before draining the line races the
+	// client's Write against our Close (EPIPE / broken pipe under -race).
 	limited := &io.LimitedReader{R: conn, N: int64(maxRequestBytes) + 1}
 	raw, err := bufio.NewReaderSize(limited, maxRequestBytes+1).ReadBytes('\n')
 	if len(raw) > maxRequestBytes || (len(raw) > 0 && raw[len(raw)-1] != '\n' && limited.N == 0) {
@@ -211,6 +208,13 @@ func (s *Server) handle(ctx context.Context, conn *net.UnixConn) {
 		_ = writeResponse(conn, Response{V: ProtocolVersion, OK: false, Result: ResultDenied, Reason: capReason(err.Error())})
 		return
 	}
+
+	uid, err := s.cfg.PeerUID(conn)
+	if err != nil {
+		_ = writeResponse(conn, Response{V: ProtocolVersion, OK: false, Result: ResultDenied, Reason: "peer credentials unavailable"})
+		return
+	}
+
 	// Clear the framing deadline so long package upgrades are not cut off.
 	_ = conn.SetDeadline(time.Time{})
 	resp := s.dispatch(ctx, uid, req)
