@@ -193,6 +193,11 @@ func updatesRunOnceBody(ctx context.Context, logger *slog.Logger, f *schema.Genv
 	helperOut := applyHelperDelegations(ctx, logger, runResult.Skipped, plan.Actions, lf, lockPath)
 	if len(helperOut.Upgraded) > 0 {
 		runResult.Upgraded = append(runResult.Upgraded, helperOut.Upgraded...)
+		// LockMutation is held for this whole body; RunUpgrade already wrote
+		// once, so persist helper version bumps under the same guard.
+		if err := genvfile.WriteLock(lockPath, lf); err != nil {
+			runResult.LockWriteError = err
+		}
 	}
 	runResult.Skipped = append(helperOut.Skipped, helperOut.Deferred...)
 	runResult.Errors = append(runResult.Errors, helperOut.Errors...)
