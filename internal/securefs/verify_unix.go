@@ -526,7 +526,7 @@ func darwinDirRelax(goos, name string, parents []string, st *unix.Stat_t) (dirRe
 // often uses 0775 root:syslog; without this exception EnsureDir cannot create
 // /var/log/genv for the helper audit log.
 func logDirRelax(goos, name string, parents []string, st *unix.Stat_t) (dirRelax, bool, error) {
-	if name != "log" || len(parents) == 0 || parents[len(parents)-1] != "var" {
+	if name != "log" || !logDirParentsOK(parents) {
 		return dirRelax{}, false, nil
 	}
 	if goos != "linux" && goos != "darwin" {
@@ -544,6 +544,18 @@ func logDirRelax(goos, name string, parents []string, st *unix.Stat_t) (dirRelax
 		return dirRelax{group: true}, true, nil
 	default:
 		return dirRelax{}, true, fmt.Errorf("%w: %s mode", ErrInsecure, name)
+	}
+}
+
+// logDirParentsOK accepts only stock /var/log and Darwin /private/var/log.
+func logDirParentsOK(parents []string) bool {
+	switch len(parents) {
+	case 1:
+		return parents[0] == "var"
+	case 2:
+		return parents[0] == "private" && parents[1] == "var"
+	default:
+		return false
 	}
 }
 

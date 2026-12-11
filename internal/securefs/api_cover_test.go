@@ -140,6 +140,14 @@ func TestLogDirRelaxModes(t *testing.T) {
 	if err != nil || !ok || relax.group {
 		t.Fatalf("755 %+v ok %v err %v", relax, ok, err)
 	}
+	relax, ok, err = logDirRelax("darwin", "log", []string{"private", "var"}, &st)
+	if err != nil || !ok {
+		t.Fatalf("private/var/log %+v ok %v err %v", relax, ok, err)
+	}
+	_, ok, err = logDirRelax("linux", "log", []string{"opt", "var"}, &st)
+	if ok || err != nil {
+		t.Fatalf("opt/var/log must not relax ok %v err %v", ok, err)
+	}
 	st.Mode = unix.S_IFDIR | 0o700
 	_, ok, err = logDirRelax("linux", "log", []string{"var"}, &st)
 	if err == nil || !ok {

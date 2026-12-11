@@ -24,7 +24,10 @@ import (
 const (
 	maxRequestBytes = 64 << 10
 	updateLockName  = "update.lock"
+	serveLockName   = "serve.lock"
 	socketMode      = 0o666
+	readDeadline    = 60 * time.Second
+	writeDeadline   = 30 * time.Second
 )
 
 // Config is the serve process configuration. Tests inject Layout.Root and fakes.
@@ -44,9 +47,10 @@ type Config struct {
 
 // Server is the long-running privileged helper.
 type Server struct {
-	cfg    Config
-	ln     net.Listener
-	socket string
+	cfg       Config
+	ln        net.Listener
+	socket    string
+	serveLock *securefs.Lock
 }
 
 // ListenAndServe binds the unix socket and serves until ctx is cancelled.
@@ -90,21 +94,30 @@ func New(cfg Config) (*Server, error) {
 	if err != nil {
 		return nil, fmt.Errorf("runtime: %w", err)
 	}
+	lock, err := securefs.AcquireLock(rt, serveLockName, cfg.TrustedUID)
 	_ = rt.Close()
+	if err != nil {
+		if errors.Is(err, securefs.ErrLockHeld) {
+			return nil, fmt.Errorf("another helper serve is already running")
+		}
+		return nil, fmt.Errorf("serve lock: %w", err)
+	}
 
 	sock := cfg.Layout.Path(cfg.Layout.RuntimeDir, cfg.Layout.SocketName)
 	_ = os.Remove(sock)
 
 	ln, err := cfg.Listen("unix", sock)
 	if err != nil {
+		_ = lock.Release(false)
 		return nil, err
 	}
 	if err := os.Chmod(sock, socketMode); err != nil {
 		_ = ln.Close()
 		_ = os.Remove(sock)
+		_ = lock.Release(false)
 		return nil, err
 	}
-	return &Server{cfg: cfg, ln: ln, socket: sock}, nil
+	return &Server{cfg: cfg, ln: ln, socket: sock, serveLock: lock}, nil
 }
 
 // Serve accepts connections until ctx is done.
@@ -139,6 +152,10 @@ func (s *Server) Close() error {
 	if s.socket != "" {
 		_ = os.Remove(s.socket)
 	}
+	if s.serveLock != nil {
+		_ = s.serveLock.Release(false)
+		s.serveLock = nil
+	}
 	return err
 }
 
@@ -147,7 +164,7 @@ func (s *Server) SocketPath() string { return s.socket }
 
 func (s *Server) handle(ctx context.Context, conn *net.UnixConn) {
 	defer func() { _ = conn.Close() }()
-	_ = conn.SetDeadline(time.Now().Add(60 * time.Second))
+	_ = conn.SetDeadline(time.Now().Add(readDeadline))
 
 	uid, err := s.cfg.PeerUID(conn)
 	if err != nil {
@@ -155,8 +172,12 @@ func (s *Server) handle(ctx context.Context, conn *net.UnixConn) {
 		return
 	}
 
-	br := bufio.NewReaderSize(conn, maxRequestBytes+1)
-	raw, err := br.ReadBytes('\n')
+	limited := &io.LimitedReader{R: conn, N: int64(maxRequestBytes) + 1}
+	raw, err := bufio.NewReaderSize(limited, maxRequestBytes+1).ReadBytes('\n')
+	if len(raw) > maxRequestBytes || (len(raw) > 0 && raw[len(raw)-1] != '\n' && limited.N == 0) {
+		_ = writeResponse(conn, Response{V: ProtocolVersion, OK: false, Result: ResultDenied, Reason: "invalid request"})
+		return
+	}
 	if err != nil && !errors.Is(err, io.EOF) {
 		_ = writeResponse(conn, Response{V: ProtocolVersion, OK: false, Result: ResultFailed, Reason: "read failed"})
 		return
@@ -171,7 +192,10 @@ func (s *Server) handle(ctx context.Context, conn *net.UnixConn) {
 		_ = writeResponse(conn, Response{V: ProtocolVersion, OK: false, Result: ResultDenied, Reason: capReason(err.Error())})
 		return
 	}
+	// Clear the framing deadline so long package upgrades are not cut off.
+	_ = conn.SetDeadline(time.Time{})
 	resp := s.dispatch(ctx, uid, req)
+	_ = conn.SetWriteDeadline(time.Now().Add(writeDeadline))
 	_ = writeResponse(conn, resp)
 }
 
@@ -202,18 +226,16 @@ func defaultRun(ctx context.Context, argv []string) error {
 	if len(argv) == 0 {
 		return fmt.Errorf("empty argv")
 	}
-	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	// Do not use CommandContext: cancelling the serve context must not
+	// SIGKILL apt/dpkg/pacman/dnf mid-transaction.
+	cmd := exec.Command(argv[0], argv[1:]...)
 	cmd.Env = []string{"PATH=/usr/sbin:/usr/bin:/sbin:/bin", "LANG=C"}
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		msg := strings.TrimSpace(string(out))
-		if msg == "" {
-			return err
-		}
-		if len(msg) > 200 {
-			msg = msg[:200]
-		}
-		return fmt.Errorf("%w: %s", err, msg)
+	if err := cmd.Run(); err != nil {
+		// Omit subprocess stdout/stderr: it may contain repository credentials.
+		return fmt.Errorf("%s failed", argv[0])
 	}
 	return nil
 }

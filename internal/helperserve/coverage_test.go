@@ -65,8 +65,16 @@ func TestPlanSystemVariants(t *testing.T) {
 	if _, err := planSystem("windows", look("pacman")); err == nil {
 		t.Fatal("windows")
 	}
-	if p, err := planTracked("apt", []string{"curl"}); err != nil || p[0][0] != "apt-get" {
+	if p, err := planTracked("apt", []string{"curl"}); err != nil || len(p) != 2 || p[0][0] != "apt-get" || p[0][1] != "update" {
 		t.Fatalf("apt tracked %v %v", p, err)
+	}
+	if p, err := planSystem("linux", func(name string) (string, error) {
+		if name == "pacman" || name == "apt-get" {
+			return "/bin/" + name, nil
+		}
+		return "", os.ErrNotExist
+	}); err != nil || p[0][0] != "apt-get" {
+		t.Fatalf("apt preferred over pacman %v %v", p, err)
 	}
 	if p, err := planTracked("dnf", []string{"curl"}); err != nil || p[0][0] != "dnf" {
 		t.Fatalf("dnf tracked %v %v", p, err)

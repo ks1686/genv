@@ -149,7 +149,7 @@ func main() {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sawPrint, sawBootout := false, false
+	sawPrint, sawBootout, sawDisable := false, false, false
 	for _, line := range strings.Split(string(logged), "\n") {
 		fields := strings.Fields(line)
 		if len(fields) == 0 {
@@ -160,14 +160,16 @@ func main() {
 			sawPrint = true
 		case "bootout":
 			sawBootout = true
+		case "disable":
+			sawDisable = true
 		case "bootstrap", "load", "enable", "kickstart", "start":
 			t.Fatalf("launchctl %s in %q", fields[0], line)
 		default:
 			t.Fatalf("unexpected launchctl verb %q", fields[0])
 		}
 	}
-	if !sawPrint || !sawBootout {
-		t.Fatalf("missing print or bootout:\n%s", logged)
+	if !sawPrint || !sawBootout || !sawDisable {
+		t.Fatalf("missing print, bootout, or disable:\n%s", logged)
 	}
 }
 

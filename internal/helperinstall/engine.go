@@ -171,6 +171,16 @@ func RunEnable(ctx context.Context, cfg RunConfig) (int, Report) {
 		say(cfg.err(), "genv updates helper enable: refuse while status is %s\n", st.State)
 		return 4, Report{State: st.State}
 	}
+	// An older installed binary with a newer unit (ExecStart=... serve) will
+	// crash-loop under Restart=on-failure / KeepAlive. Require a matching binary.
+	if !st.BinaryMatchesRunning {
+		say(cfg.err(), "genv updates helper enable: refuse while installed helper does not match running genv; reinstall first\n")
+		return 4, Report{State: st.State}
+	}
+	if err := ensureHelperLogDir(cfg); err != nil {
+		say(cfg.err(), "genv updates helper enable: log dir: %v\n", err)
+		return 4, Report{State: st.State}
+	}
 	if cfg.Supervisor == nil {
 		say(cfg.err(), "genv updates helper enable: no supervisor\n")
 		return 4, Report{}
@@ -185,6 +195,17 @@ func RunEnable(ctx context.Context, cfg RunConfig) (int, Report) {
 	}
 	say(cfg.out(), "state: active\n")
 	return 0, Report{State: StateActive}
+}
+
+// ensureHelperLogDir creates /var/log/genv (under Layout.Root in tests) before
+// launchd opens StandardErrorPath. appendAudit alone is too late for stderr.
+func ensureHelperLogDir(cfg RunConfig) error {
+	parent := filepath.Dir(cfg.Layout.AuditLog)
+	d, _, err := ensure(cfg.Layout, parent, cfg.TrustedUID, cfg.TrustedGID)
+	if err != nil {
+		return err
+	}
+	return d.Close()
 }
 
 // RunDisable deactivates the installed helper.

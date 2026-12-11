@@ -29,7 +29,8 @@ func (c Client) Call(ctx context.Context, req helperserve.Request) (helperserve.
 	}
 	timeout := c.Timeout
 	if timeout <= 0 {
-		timeout = 30 * time.Second
+		// Package upgrades commonly exceed 30s; leave Timeout unset for the default.
+		timeout = 10 * time.Minute
 	}
 	dial := c.Dial
 	if dial == nil {

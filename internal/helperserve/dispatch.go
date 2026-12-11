@@ -17,22 +17,23 @@ func (s *Server) dispatch(ctx context.Context, peer uint32, req Request) Respons
 	if req.V != ProtocolVersion {
 		resp.Result = ResultDenied
 		resp.Reason = "unsupported protocol version"
-		s.audit(peer, req.Op, resp.Result, resp.Reason, nil)
+		_ = s.audit(peer, req.Op, resp.Result, resp.Reason, nil)
 		return resp
 	}
 
 	pol, err := s.loadPolicy()
 	if err != nil {
-		resp.Result = ResultFailed
-		resp.Reason = "policy: " + capReason(err.Error())
-		s.audit(peer, req.Op, resp.Result, resp.Reason, nil)
+		// Do not leak policy-path or validation details to unauthenticated peers.
+		resp.Result = ResultDenied
+		resp.Reason = "policy unavailable"
+		_ = s.audit(peer, req.Op, resp.Result, resp.Reason, nil)
 		return resp
 	}
 	p := pol.Policy()
 	if peer != p.Caller.UID {
 		resp.Result = ResultDenied
 		resp.Reason = "caller uid mismatch"
-		s.audit(peer, req.Op, resp.Result, resp.Reason, nil)
+		_ = s.audit(peer, req.Op, resp.Result, resp.Reason, nil)
 		return resp
 	}
 
@@ -55,7 +56,7 @@ func (s *Server) dispatch(ctx context.Context, peer uint32, req Request) Respons
 	default:
 		resp.Result = ResultDenied
 		resp.Reason = "unknown op"
-		s.audit(peer, req.Op, resp.Result, resp.Reason, nil)
+		_ = s.audit(peer, req.Op, resp.Result, resp.Reason, nil)
 		return resp
 	}
 }
@@ -66,26 +67,26 @@ func (s *Server) applyTracked(ctx context.Context, peer uint32, pol helperpolicy
 	if !p.Tracked.Enabled {
 		resp.Result = ResultDenied
 		resp.Reason = "tracked scope disabled"
-		s.audit(peer, req.Op, resp.Result, resp.Reason, nil)
+		_ = s.audit(peer, req.Op, resp.Result, resp.Reason, nil)
 		return resp
 	}
 	if !slices.Contains(p.Tracked.Managers, req.Manager) {
 		resp.Result = ResultDenied
 		resp.Reason = "manager not allowlisted"
-		s.audit(peer, req.Op, resp.Result, resp.Reason, map[string]any{"manager": req.Manager})
+		_ = s.audit(peer, req.Op, resp.Result, resp.Reason, map[string]any{"manager": req.Manager})
 		return resp
 	}
 	allowed := intersect(req.Packages, p.Tracked.Packages)
 	if len(allowed) == 0 {
 		resp.Result = ResultDenied
 		resp.Reason = "no allowlisted packages"
-		s.audit(peer, req.Op, resp.Result, resp.Reason, nil)
+		_ = s.audit(peer, req.Op, resp.Result, resp.Reason, nil)
 		return resp
 	}
 	if len(allowed) != len(req.Packages) {
 		resp.Result = ResultDenied
 		resp.Reason = "package not allowlisted"
-		s.audit(peer, req.Op, resp.Result, resp.Reason, map[string]any{"requested": len(req.Packages), "allowed": len(allowed)})
+		_ = s.audit(peer, req.Op, resp.Result, resp.Reason, map[string]any{"requested": len(req.Packages), "allowed": len(allowed)})
 		return resp
 	}
 
@@ -93,14 +94,14 @@ func (s *Server) applyTracked(ctx context.Context, peer uint32, pol helperpolicy
 	if err != nil {
 		resp.Result = ResultFailed
 		resp.Reason = "window: " + capReason(err.Error())
-		s.audit(peer, req.Op, resp.Result, resp.Reason, nil)
+		_ = s.audit(peer, req.Op, resp.Result, resp.Reason, nil)
 		return resp
 	}
 	if !inWindow {
 		resp.OK = true
 		resp.Result = ResultDeferred
 		resp.Reason = "outside maintenance window"
-		s.audit(peer, req.Op, resp.Result, resp.Reason, map[string]any{"manager": req.Manager, "packages": allowed})
+		_ = s.audit(peer, req.Op, resp.Result, resp.Reason, map[string]any{"manager": req.Manager, "packages": allowed})
 		return resp
 	}
 
@@ -108,7 +109,7 @@ func (s *Server) applyTracked(ctx context.Context, peer uint32, pol helperpolicy
 	if err != nil {
 		resp.Result = ResultDenied
 		resp.Reason = capReason(err.Error())
-		s.audit(peer, req.Op, resp.Result, resp.Reason, nil)
+		_ = s.audit(peer, req.Op, resp.Result, resp.Reason, nil)
 		return resp
 	}
 
@@ -124,28 +125,28 @@ func (s *Server) applySystem(ctx context.Context, peer uint32, pol helperpolicy.
 	if !p.System.Enabled {
 		resp.Result = ResultDenied
 		resp.Reason = "system scope disabled"
-		s.audit(peer, OpApplySystem, resp.Result, resp.Reason, nil)
+		_ = s.audit(peer, OpApplySystem, resp.Result, resp.Reason, nil)
 		return resp
 	}
 	inWindow, err := p.WindowContains(s.cfg.Now())
 	if err != nil {
 		resp.Result = ResultFailed
 		resp.Reason = "window: " + capReason(err.Error())
-		s.audit(peer, OpApplySystem, resp.Result, resp.Reason, nil)
+		_ = s.audit(peer, OpApplySystem, resp.Result, resp.Reason, nil)
 		return resp
 	}
 	if !inWindow {
 		resp.OK = true
 		resp.Result = ResultDeferred
 		resp.Reason = "outside maintenance window"
-		s.audit(peer, OpApplySystem, resp.Result, resp.Reason, nil)
+		_ = s.audit(peer, OpApplySystem, resp.Result, resp.Reason, nil)
 		return resp
 	}
 	plans, err := planSystem(s.cfg.Layout.OS, s.cfg.LookPath)
 	if err != nil {
 		resp.Result = ResultFailed
 		resp.Reason = capReason(err.Error())
-		s.audit(peer, OpApplySystem, resp.Result, resp.Reason, nil)
+		_ = s.audit(peer, OpApplySystem, resp.Result, resp.Reason, nil)
 		return resp
 	}
 	return s.runMutating(ctx, peer, pol, OpApplySystem, plans, map[string]any{"system": true})
@@ -159,12 +160,12 @@ func (s *Server) runMutating(ctx context.Context, peer uint32, pol helperpolicy.
 		if errors.Is(err, securefs.ErrLockHeld) {
 			resp.Result = ResultDenied
 			resp.Reason = "update lock held"
-			s.audit(peer, op, resp.Result, resp.Reason, detail)
+			_ = s.audit(peer, op, resp.Result, resp.Reason, detail)
 			return resp
 		}
 		resp.Result = ResultFailed
 		resp.Reason = "lock: " + capReason(err.Error())
-		s.audit(peer, op, resp.Result, resp.Reason, detail)
+		_ = s.audit(peer, op, resp.Result, resp.Reason, detail)
 		return resp
 	}
 	defer func() { _ = lock.Release(false) }()
@@ -174,20 +175,20 @@ func (s *Server) runMutating(ctx context.Context, peer uint32, pol helperpolicy.
 	if err != nil {
 		resp.Result = ResultFailed
 		resp.Reason = "policy: " + capReason(err.Error())
-		s.audit(peer, op, resp.Result, resp.Reason, detail)
+		_ = s.audit(peer, op, resp.Result, resp.Reason, detail)
 		return resp
 	}
 	if pol2.SHA256() != pol.SHA256() {
 		resp.Result = ResultDenied
 		resp.Reason = "policy changed"
-		s.audit(peer, op, resp.Result, resp.Reason, detail)
+		_ = s.audit(peer, op, resp.Result, resp.Reason, detail)
 		return resp
 	}
 	p := pol2.Policy()
 	if peer != p.Caller.UID {
 		resp.Result = ResultDenied
 		resp.Reason = "caller uid mismatch"
-		s.audit(peer, op, resp.Result, resp.Reason, detail)
+		_ = s.audit(peer, op, resp.Result, resp.Reason, detail)
 		return resp
 	}
 
@@ -195,7 +196,7 @@ func (s *Server) runMutating(ctx context.Context, peer uint32, pol helperpolicy.
 		if err := s.cfg.Run(ctx, argv); err != nil {
 			resp.Result = ResultFailed
 			resp.Reason = capReason(err.Error())
-			s.audit(peer, op, resp.Result, resp.Reason, detail)
+			_ = s.audit(peer, op, resp.Result, resp.Reason, detail)
 			return resp
 		}
 	}
@@ -206,7 +207,7 @@ func (s *Server) runMutating(ctx context.Context, peer uint32, pol helperpolicy.
 				resp.Result = ResultFailed
 				resp.Reason = "restart: " + capReason(err.Error())
 				detail["restart"] = svc
-				s.audit(peer, op, resp.Result, resp.Reason, detail)
+				_ = s.audit(peer, op, resp.Result, resp.Reason, detail)
 				return resp
 			}
 		}
@@ -217,12 +218,18 @@ func (s *Server) runMutating(ctx context.Context, peer uint32, pol helperpolicy.
 	if b, err := json.Marshal(detail); err == nil {
 		resp.Detail = b
 	}
-	s.audit(peer, op, resp.Result, "", detail)
+	if err := s.audit(peer, op, resp.Result, "", detail); err != nil {
+		resp.OK = false
+		resp.Result = ResultFailed
+		resp.Reason = "audit: " + capReason(err.Error())
+		resp.Detail = nil
+		return resp
+	}
 	return resp
 }
 
-func (s *Server) audit(uid uint32, op, result, reason string, detail any) {
-	_ = appendAudit(s.cfg.Layout, s.cfg.TrustedUID, s.cfg.TrustedGID, AuditEvent{
+func (s *Server) audit(uid uint32, op, result, reason string, detail any) error {
+	return appendAudit(s.cfg.Layout, s.cfg.TrustedUID, s.cfg.TrustedGID, AuditEvent{
 		Time:   s.cfg.Now().UTC().Format("2006-01-02T15:04:05.000000000Z07:00"),
 		Op:     op,
 		Result: result,

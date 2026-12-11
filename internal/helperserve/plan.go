@@ -26,8 +26,11 @@ func planTracked(manager string, packages []string) ([][]string, error) {
 		args := []string{"pacman", "-S", "--needed", "--noconfirm"}
 		return [][]string{append(args, packages...)}, nil
 	case "apt":
-		args := []string{"apt-get", "install", "--only-upgrade", "-y"}
-		return [][]string{append(args, packages...)}, nil
+		install := append([]string{"apt-get", "install", "--only-upgrade", "-y"}, packages...)
+		return [][]string{
+			{"apt-get", "update"},
+			install,
+		}, nil
 	case "dnf":
 		args := []string{"dnf", "upgrade", "-y"}
 		return [][]string{append(args, packages...)}, nil
@@ -48,9 +51,8 @@ func planSystem(goos string, lookPath func(string) (string, error)) ([][]string,
 		}
 		return [][]string{{"softwareupdate", "-i", "-a"}}, nil
 	case "linux":
-		if _, err := lookPath("pacman"); err == nil {
-			return [][]string{{"pacman", "-Syu", "--noconfirm"}}, nil
-		}
+		// Prefer the native manager. A host that merely has pacman on PATH
+		// (e.g. Debian with pacman installed) must not run pacman -Syu.
 		if _, err := lookPath("apt-get"); err == nil {
 			return [][]string{
 				{"apt-get", "update"},
@@ -59,6 +61,9 @@ func planSystem(goos string, lookPath func(string) (string, error)) ([][]string,
 		}
 		if _, err := lookPath("dnf"); err == nil {
 			return [][]string{{"dnf", "upgrade", "-y"}}, nil
+		}
+		if _, err := lookPath("pacman"); err == nil {
+			return [][]string{{"pacman", "-Syu", "--noconfirm"}}, nil
 		}
 		return nil, fmt.Errorf("no supported system package manager found")
 	default:
@@ -83,7 +88,9 @@ func safeService(name string) error {
 	if name == "" || len(name) > 256 {
 		return fmt.Errorf("invalid service name")
 	}
-	if strings.ContainsAny(name, " \t\n\r\"'`$;&|<>(){}[]\\/") || strings.Contains(name, "..") {
+	// Backslash is allowed: helperpolicy permits systemd-escaped unit names
+	// such as worker@foo\x2dbar.service. Slash and shell metacharacters are not.
+	if strings.ContainsAny(name, " \t\n\r\"'`$;&|<>(){}[]/") || strings.Contains(name, "..") {
 		return fmt.Errorf("invalid service name")
 	}
 	return nil
