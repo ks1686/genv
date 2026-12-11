@@ -22,12 +22,13 @@ import (
 )
 
 const (
-	maxRequestBytes = 64 << 10
-	updateLockName  = "update.lock"
-	serveLockName   = "serve.lock"
-	socketMode      = 0o666
-	readDeadline    = 60 * time.Second
-	writeDeadline   = 30 * time.Second
+	maxRequestBytes    = 64 << 10
+	maxConcurrentConns = 16
+	updateLockName     = "update.lock"
+	serveLockName      = "serve.lock"
+	socketMode         = 0o666
+	readDeadline       = 60 * time.Second
+	writeDeadline      = 30 * time.Second
 )
 
 // Config is the serve process configuration. Tests inject Layout.Root and fakes.
@@ -132,6 +133,10 @@ func (s *Server) Serve(ctx context.Context) error {
 		<-ctx.Done()
 		_ = s.ln.Close()
 	}()
+	// Socket mode is world-writable (peercred is the auth gate). Cap in-flight
+	// handlers so an unauthenticated local user cannot fan out unbounded
+	// root-daemon goroutines / read buffers.
+	sem := make(chan struct{}, maxConcurrentConns)
 	for {
 		conn, err := s.ln.Accept()
 		if err != nil {
@@ -145,7 +150,15 @@ func (s *Server) Serve(ctx context.Context) error {
 			_ = conn.Close()
 			continue
 		}
-		go s.handle(ctx, uc)
+		select {
+		case sem <- struct{}{}:
+			go func(c *net.UnixConn) {
+				defer func() { <-sem }()
+				s.handle(ctx, c)
+			}(uc)
+		default:
+			_ = uc.Close()
+		}
 	}
 }
 

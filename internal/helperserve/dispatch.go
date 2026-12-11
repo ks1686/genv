@@ -33,7 +33,8 @@ func (s *Server) dispatch(ctx context.Context, peer uint32, req Request) Respons
 	if peer != p.Caller.UID {
 		resp.Result = ResultDenied
 		resp.Reason = "caller uid mismatch"
-		_ = s.audit(peer, req.Op, resp.Result, resp.Reason, nil)
+		// Do not audit UID mismatches: the socket is world-writable, and
+		// client-controlled ops would let any local user fill the root audit log.
 		return resp
 	}
 
