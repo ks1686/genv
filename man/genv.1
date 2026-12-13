@@ -52,18 +52,25 @@ Upgrade outdated tracked packages. --all upgrades every unconstrained package.
 .TP
 .B updates <check|preflight|start|stop|status|helper>
 Managed updates checker.
-.B helper status|install|uninstall|policy check
-installs or inspects the privileged update helper. Install writes inert files
-only: it does not enable, bootstrap, load, or start the service. The launchd
-plist is installed with Disabled true. Root is required for install and
-uninstall, and genv does not invoke sudo or write sudoers. Confirmation is a
-TTY prompt or both
+.B helper status|install|uninstall|policy check|serve|enable|disable
+installs, activates, and runs the privileged update helper. Install writes
+files but does not enable the service; the launchd plist is installed with
+Disabled true. Use
+.B enable
+/
+.B disable
+to activate or deactivate the unit/plist, and
+.B serve
+(root; unit ExecStart) for the unix-socket daemon. Root is required for
+install, uninstall, serve, enable, and disable; genv does not invoke sudo or
+write sudoers. Confirmation for install is a TTY prompt or both
 .B \-\-policy\-sha256
 and
 .B \-\-binary\-sha256.
 Uninstall keeps the audit log unless
 .B \-\-purge
-is set. Windows prints not supported and exits 4.
+is set. The per-user timer does not call the helper. Windows prints not
+supported and exits 4.
 .B preflight
 shows the effective unattended policy for tracked packages. It does not refresh
 indexes, prompt, write the spec or lock, or check whether an update exists.

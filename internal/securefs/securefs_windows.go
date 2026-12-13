@@ -42,6 +42,10 @@ func OpenDir(root, path string, want Want) (Dir, error) { return Dir{}, ErrUnsup
 
 func (d *Dir) Close() error { return nil }
 
+func (d Dir) AppendFile(name string, data []byte, uid, gid uint32) error {
+	return ErrUnsupported
+}
+
 func EnsureDir(root, path string, want Want) (Dir, bool, error) {
 	return Dir{}, false, ErrUnsupported
 }

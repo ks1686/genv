@@ -110,7 +110,7 @@ _genv() {
 			preflight) opts="--file --lock-file --json --host --target --probe-sudo" ;;
 			start) opts="--file --lock-file --host --target" ;;
 			helper)
-				opts="status install uninstall policy"
+				opts="status install uninstall policy serve enable disable"
 				;;
 			*) opts="" ;;
 			esac

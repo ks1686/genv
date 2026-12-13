@@ -73,6 +73,10 @@ type Supervisor interface {
 	Inspect(ctx context.Context) (SupervisorState, error)
 	ReloadUnits(ctx context.Context) error
 	DeactivateAndForget(ctx context.Context) error
+	// Enable activates the helper unit/plist (systemctl enable --now / launchctl enable+bootstrap).
+	Enable(ctx context.Context) error
+	// Disable stops and disables the helper (systemctl disable --now / launchctl bootout+disable).
+	Disable(ctx context.Context) error
 }
 
 // Component is one installed file in a status report.

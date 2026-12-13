@@ -244,7 +244,7 @@ function script:Get-GenvCompletions {
 				'check' { $flags = @('--file', '--lock-file', '--json', '--only', '--skip', '--only-manager', '--skip-manager', '--host', '--target') }
 				'preflight' { $flags = @('--file', '--lock-file', '--json', '--host', '--target', '--probe-sudo') }
 				'start' { $flags = @('--file', '--lock-file', '--host', '--target') }
-				'helper' { $flags = @('status', 'install', 'uninstall', 'policy', '--json', '--policy', '--policy-sha256', '--binary-sha256', '--purge') }
+				'helper' { $flags = @('status', 'install', 'uninstall', 'policy', 'serve', 'enable', 'disable', '--json', '--policy', '--policy-sha256', '--binary-sha256', '--purge') }
 				default { $flags = @() }
 			}
 			return (& $completeCandidates -Candidates $flags)

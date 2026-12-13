@@ -188,7 +188,7 @@ complete -c genv -n '__fish_genv_using_command upgrade' -l target -d 'Portable t
 
 # updates
 complete -c genv -n '__fish_genv_at_subcommand updates check preflight start stop status helper' -f -a helper -d 'Install or inspect the privileged update helper'
-complete -c genv -n '__fish_genv_seen_sub updates helper' -f -a 'status install uninstall policy'
+complete -c genv -n '__fish_genv_seen_sub updates helper' -f -a 'status install uninstall policy serve enable disable'
 complete -c genv -n '__fish_genv_seen_sub updates helper' -l json -d 'Emit machine-readable JSON'
 complete -c genv -n '__fish_genv_seen_sub updates helper' -l policy -d 'Helper policy file' -r
 complete -c genv -n '__fish_genv_seen_sub updates helper' -l policy-sha256 -d 'SHA-256 of the policy file'

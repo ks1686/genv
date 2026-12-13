@@ -6,12 +6,15 @@ import (
 	"context"
 	"flag"
 	"os"
+	"os/signal"
 	"runtime"
 	"strconv"
 	"strings"
+	"syscall"
 
 	"github.com/ks1686/genv/internal/helperinstall"
 	"github.com/ks1686/genv/internal/helperpolicy"
+	"github.com/ks1686/genv/internal/helperserve"
 	"github.com/ks1686/genv/internal/output"
 	"github.com/ks1686/genv/internal/securefs"
 )
@@ -33,6 +36,12 @@ func updatesHelperCmd(args []string) int {
 		return updatesHelperUninstallCmd(args[1:])
 	case "policy":
 		return updatesHelperPolicyCmd(args[1:])
+	case "serve":
+		return updatesHelperServeCmd(args[1:])
+	case "enable":
+		return updatesHelperEnableCmd(args[1:])
+	case "disable":
+		return updatesHelperDisableCmd(args[1:])
 	default:
 		fprintf(os.Stderr, "genv updates helper: unknown subcommand %q\n\nRun 'genv updates helper' for usage.\n", args[0])
 		return exitUsage
@@ -40,15 +49,95 @@ func updatesHelperCmd(args []string) int {
 }
 
 func printHelperUsage() {
-	fPrintln(os.Stderr, "usage: genv updates helper <status|install|uninstall|policy> [flags]")
+	fPrintln(os.Stderr, "usage: genv updates helper <status|install|uninstall|policy|serve|enable|disable> [flags]")
 	fPrintln(os.Stderr)
 	fPrintln(os.Stderr, "subcommands:")
 	fPrintln(os.Stderr, "  status              Show whether the privileged helper is installed")
-	fPrintln(os.Stderr, "  install --policy F  Install inert helper files (root, confirmed)")
+	fPrintln(os.Stderr, "  install --policy F  Install helper files (root, confirmed); does not enable")
 	fPrintln(os.Stderr, "  uninstall           Remove helper files; keep the audit log unless --purge")
 	fPrintln(os.Stderr, "  policy check F      Validate a helper policy without writing")
+	fPrintln(os.Stderr, "  serve --policy F    Run the privileged socket daemon (root; unit/plist ExecStart)")
+	fPrintln(os.Stderr, "  enable              Enable and start the helper service (root)")
+	fPrintln(os.Stderr, "  disable             Stop and disable the helper service (root)")
 	fPrintln(os.Stderr)
 	fPrintln(os.Stderr, "install does not enable or start the service.")
+}
+
+func updatesHelperServeCmd(args []string) int {
+	fs := flag.NewFlagSet("updates helper serve", flag.ContinueOnError)
+	policy := fs.String("policy", "", "path to the installed helper policy JSON")
+	fs.Usage = func() {
+		fPrintln(os.Stderr, "usage: genv updates helper serve --policy FILE")
+		fs.PrintDefaults()
+	}
+	if err := fs.Parse(args); err != nil {
+		return flagParseExit(err)
+	}
+	if fs.NArg() != 0 || *policy == "" {
+		fs.Usage()
+		return exitUsage
+	}
+	if os.Geteuid() != 0 {
+		fprintf(os.Stderr, "genv updates helper serve: must run as root\n")
+		return exitLogic
+	}
+	cfg := helperRunConfigFn()
+	ctx, stop := signal.NotifyContext(cmdContext(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	err := helperserve.ListenAndServe(ctx, helperserve.Config{
+		Layout:     cfg.Layout,
+		Host:       cfg.Host,
+		TrustedUID: cfg.TrustedUID,
+		TrustedGID: cfg.TrustedGID,
+		PolicyPath: *policy,
+	})
+	if err != nil {
+		fprintf(os.Stderr, "genv updates helper serve: %v\n", err)
+		return exitLogic
+	}
+	return exitOK
+}
+
+func updatesHelperEnableCmd(args []string) int {
+	fs := flag.NewFlagSet("updates helper enable", flag.ContinueOnError)
+	fs.Usage = func() {
+		fPrintln(os.Stderr, "usage: genv updates helper enable")
+	}
+	if err := fs.Parse(args); err != nil {
+		return flagParseExit(err)
+	}
+	if fs.NArg() != 0 {
+		fs.Usage()
+		return exitUsage
+	}
+	if os.Geteuid() != 0 {
+		fprintf(os.Stderr, "genv updates helper enable: run as root, for example with sudo\n")
+		return exitLogic
+	}
+	cfg := helperRunConfigFn()
+	code, _ := helperinstall.RunEnable(cmdContext(), cfg)
+	return code
+}
+
+func updatesHelperDisableCmd(args []string) int {
+	fs := flag.NewFlagSet("updates helper disable", flag.ContinueOnError)
+	fs.Usage = func() {
+		fPrintln(os.Stderr, "usage: genv updates helper disable")
+	}
+	if err := fs.Parse(args); err != nil {
+		return flagParseExit(err)
+	}
+	if fs.NArg() != 0 {
+		fs.Usage()
+		return exitUsage
+	}
+	if os.Geteuid() != 0 {
+		fprintf(os.Stderr, "genv updates helper disable: run as root, for example with sudo\n")
+		return exitLogic
+	}
+	cfg := helperRunConfigFn()
+	code, _ := helperinstall.RunDisable(cmdContext(), cfg)
+	return code
 }
 
 func updatesHelperStatusCmd(args []string) int {
