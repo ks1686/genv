@@ -214,6 +214,14 @@ type PreflightSummary struct {
 	Unknown  int `json:"unknown"`
 }
 
+// PreflightHelper is a read-only probe of the privileged updates helper.
+// Reachable does not expand user authority; root policy still gates packages.
+type PreflightHelper struct {
+	Reachable bool   `json:"reachable"`
+	Socket    string `json:"socket,omitempty"`
+	Note      string `json:"note,omitempty"`
+}
+
 // PreflightResult is the Data payload for `genv updates preflight --json`.
 type PreflightResult struct {
 	SpecPath  string             `json:"specPath"`
@@ -226,6 +234,7 @@ type PreflightResult struct {
 	ScopeNote string             `json:"scopeNote"`
 	Update    string             `json:"update"`
 	Privilege string             `json:"privilege"`
+	Helper    *PreflightHelper   `json:"helper,omitempty"`
 	Note      string             `json:"note"`
 	Rows      []PreflightRowOut  `json:"rows"`
 	Refresh   []PreflightRefresh `json:"refresh"`
