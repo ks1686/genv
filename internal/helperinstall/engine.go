@@ -137,6 +137,15 @@ func RunInstall(ctx context.Context, cfg RunConfig) (int, Report) {
 	}
 	// It may have been started while the prompt was open. The serve lock keeps
 	// it from starting until the files are in place.
+	if rt, made, err := ensure(cfg.Layout, cfg.Layout.RuntimeDir, cfg.TrustedUID, cfg.TrustedGID); err != nil {
+		say(cfg.err(), "genv updates helper install: runtime: %v\n", err)
+		return 4, Report{}
+	} else {
+		_ = rt.Close()
+		if made {
+			defer func() { _ = removeEmptyDir(cfg.Layout, cfg.Layout.RuntimeDir, cfg.TrustedUID, cfg.TrustedGID) }()
+		}
+	}
 	serveLock, code := refuseRunning(ctx, cfg)
 	if code != 0 {
 		return code, Report{State: StateActive}

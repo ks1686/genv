@@ -502,7 +502,7 @@ func TestHelperDelegation_pacman(t *testing.T) {
 		if name != "checkupdates" {
 			t.Errorf("ran %s", name)
 		}
-		return []byte("glibc 1 -> 2\nnginx 1 -> 2\nyay-pkg 1 -> 2\n"), nil
+		return []byte("glibc 1 -> 2\nnginx 1 -> 2\n"), nil
 	}
 	lf := &genvfile.LockFile{SchemaVersion: "8", Packages: []genvfile.LockedPackage{
 		{ID: "nginx", Manager: "pacman", PkgName: "nginx", InstalledVersion: "1"},
@@ -544,6 +544,9 @@ func TestHelperDelegation_pacman(t *testing.T) {
 	}{
 		"pinned":   {pinned, output.UpgradeFilters{}},
 		"skipped":  {spec, output.UpgradeFilters{Skip: []string{yay}}},
+		"only":     {spec, output.UpgradeFilters{Only: []string{"nginx", "git"}}},
+		"skip mgr": {spec, output.UpgradeFilters{SkipManager: []string{"yay"}}},
+		"only mgr": {spec, output.UpgradeFilters{OnlyManager: []string{"pacman"}}},
 		"watching": {watched, output.UpgradeFilters{}},
 	} {
 		held := refreshIndexesViaHelper(context.Background(), nil, c.spec, lf, c.filters)
@@ -554,6 +557,11 @@ func TestHelperDelegation_pacman(t *testing.T) {
 			t.Fatalf("%s: calls %d %+v", name, calls, out)
 		}
 	}
+	versions["git"] = ""
+	if out := applyHelperDelegations(context.Background(), nil, extra, nil, lf, helperRun{prep: prep}); calls != 0 || len(out.Deferred) != 1 || !strings.Contains(out.Deferred[0].Reason, "git") {
+		t.Fatalf("unknown version: calls %d %+v", calls, out)
+	}
+	versions["git"] = "1"
 	out = applyHelperDelegations(context.Background(), nil, addSkips(nil, extra, nil), nil, lf, helperRun{prep: prep})
 	if calls != 1 || len(out.Upgraded) != 2 || lf.Packages[1].InstalledVersion != "2" {
 		t.Fatalf("calls %d %+v", calls, out)
@@ -596,5 +604,43 @@ func TestRefreshIndexesViaHelper(t *testing.T) {
 	refreshIndexesViaHelper(context.Background(), nil, spec, lf, output.UpgradeFilters{})
 	if len(refreshed) != 0 {
 		t.Fatalf("nothing to refresh, got %v", refreshed)
+	}
+}
+
+func TestHelperDelegation_unsentRequestIsNotFollowedUp(t *testing.T) {
+	fakeHelper(t, map[string]string{"nginx": "1"}, func(req helperserve.Request) (helperserve.Response, error) {
+		if req.Op == helperserve.OpStatus {
+			return helperStatus("apt", "nginx"), nil
+		}
+		return helperserve.Response{}, helperclient.ErrNotSent
+	})
+	lf, skipped := aptLock("nginx")
+	out := applyHelperDelegations(context.Background(), nil, skipped, nil, lf, helperRun{lockPath: "/a.lock"})
+	settleHelperRequests(nil, "/a.lock", out.settled, out.unanswered)
+	if p := openRequests(t, "/a.lock"); len(p) != 0 || len(out.Skipped) != 1 {
+		t.Fatalf("%v %+v", p, out)
+	}
+}
+
+func TestReconcileHelperRequests_v480Journal(t *testing.T) {
+	fakeHelper(t, map[string]string{"nginx": "2"}, nil)
+	dir, err := genvfile.DefaultDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := `[{"lock":"/a.lock","id":"nginx","manager":"apt","pkgName":"nginx","sentAt":"` + time.Now().UTC().Format(time.RFC3339) + `"}]`
+	if err := os.WriteFile(filepath.Join(dir, "updates-helper-pending.json"), []byte(old), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	lf, _ := aptLock("nginx")
+	if up, _ := reconcileHelperRequests(nil, lf, "/other.lock", nil); len(up) != 0 {
+		t.Fatalf("other lock: %v", up)
+	}
+	pre := lockInstalledVersions(lf)
+	if up, _ := reconcileHelperRequests(nil, lf, "/a.lock", pre); len(up) != 1 || pre["nginx"] != "1" || lf.Packages[0].InstalledVersion != "2" {
+		t.Fatalf("%v %v", up, pre)
+	}
+	if up, _ := reconcileHelperRequests(nil, lf, "/a.lock", nil); len(up) != 0 {
+		t.Fatalf("repeated: %v", up)
 	}
 }

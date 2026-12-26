@@ -229,13 +229,11 @@ func refreshIndexesViaHelper(ctx context.Context, logger *slog.Logger, spec *sch
 		}
 	}
 	if len(byManager["pacman"]) > 0 {
+		prep.pacmanChecked, prep.pacmanHold = true, pacmanHold(spec, lf, filters)
 		outdated, err := pacmanOutdated(callCtx)
 		if err != nil {
-			prep.pacmanChecked, prep.pacmanHold = true, "checkupdates (pacman-contrib) is needed to check a full upgrade first"
-			report("pacman", helperserve.ResultFailed, "checkupdates: "+err.Error())
-			return prep
+			report("pacman", helperserve.ResultFailed, "checkupdates (pacman-contrib): "+err.Error())
 		}
-		prep.pacmanChecked, prep.pacmanHold = true, pacmanHold(spec, lf, filters, outdated)
 		for _, lp := range byManager["pacman"] {
 			if outdated[lp.PkgName] {
 				prep.extra = append(prep.extra, resolver.SkippedPackage{ID: lp.ID, Manager: lp.Manager, Reason: resolver.UnattendedElevationReason})
@@ -251,22 +249,24 @@ func inPacmanDB(manager string) bool {
 }
 
 // pacmanHold compares a full upgrade with what the spec allows an unattended run
-// to change. One tracked package that must stay as it is holds all of it back.
-func pacmanHold(spec *schema.GenvFile, lf *genvfile.LockFile, filters output.UpgradeFilters, outdated map[string]bool) string {
+// to change. One tracked package that must stay as it is holds all of it back,
+// outdated or not: pacman refreshes its database once more when it runs, so no
+// earlier look at the updates can tell what it will change.
+func pacmanHold(spec *schema.GenvFile, lf *genvfile.LockFile, filters output.UpgradeFilters) string {
 	pkgs := map[string]schema.Package{}
 	for _, p := range spec.Packages {
 		pkgs[p.ID] = p
 	}
-	notSkipped, _, _, err := upgrade.ApplyFilters(spec, lf, output.UpgradeFilters{Skip: filters.Skip})
+	allowed, _, _, err := upgrade.ApplyFilters(spec, lf, filters)
 	if err != nil {
-		return "updates.skip cannot be checked"
+		return "the updates filters cannot be checked"
 	}
 	var all []genvfile.LockedPackage
 	for _, lp := range lf.Packages {
-		if !inPacmanDB(lp.Manager) || !outdated[lp.PkgName] {
+		if !inPacmanDB(lp.Manager) {
 			continue
 		}
-		if !slices.ContainsFunc(notSkipped, func(o genvfile.LockedPackage) bool { return o.ID == lp.ID }) {
+		if !slices.ContainsFunc(allowed, func(o genvfile.LockedPackage) bool { return o.ID == lp.ID }) {
 			return lp.ID + " is excluded from unattended updates"
 		}
 		if upgrade.VersionPinned(lp, pkgs[lp.ID]) {
@@ -346,6 +346,10 @@ func applyHelperDelegations(ctx context.Context, logger *slog.Logger, skipped []
 		return out
 	}
 
+	// Version checks and requests share one time limit, which leaves room to
+	// save the lock and restart services.
+	callCtx, cancel := helperCallContext(ctx)
+	defer cancel()
 	for _, mgr := range order {
 		// One package outside the policy must not block the allowed ones.
 		b, refused := batches[mgr].split(allow)
@@ -366,7 +370,14 @@ func applyHelperDelegations(ctx context.Context, logger *slog.Logger, skipped []
 				continue
 			}
 		}
-		watch, before := b.watch(lf)
+		watch, before, unread := b.watch(callCtx, lf)
+		if b.manager == "pacman" && unread != "" {
+			for _, sk := range b.skips {
+				sk.Reason = "helper: full pacman upgrade held back: the installed version of " + unread + " could not be read"
+				out.Deferred = append(out.Deferred, sk)
+			}
+			continue
+		}
 		out.Skipped = append(out.Skipped, b.dropUnreadable(before)...)
 		if len(b.pkgs) == 0 {
 			continue
@@ -399,13 +410,17 @@ func applyHelperDelegations(ctx context.Context, logger *slog.Logger, skipped []
 				}
 			}
 		}
-		callCtx, cancel := helperCallContext(ctx)
 		resp, err := helperCall(callCtx, socket, helperserve.Request{
 			Op:       b.op(),
 			Manager:  b.manager,
 			Packages: b.uniquePkgs(),
 		})
-		cancel()
+		if errors.Is(err, helperclient.ErrNotSent) {
+			logHelperUnreachable(logger, b.op(), err)
+			keepEarlier()
+			out.Skipped = append(out.Skipped, b.skips...)
+			continue
+		}
 		if err != nil {
 			// The helper may still finish this. The next run checks.
 			logHelperUnreachable(logger, b.op(), err)
@@ -434,8 +449,8 @@ func applyHelperDelegations(ctx context.Context, logger *slog.Logger, skipped []
 			// Only a changed version is an upgrade. After a failure, some or
 			// all packages may have changed.
 			for i, lp := range watch {
-				v, err := helperQueryVersion(lp.Manager, lp.PkgName)
-				if err != nil || v == "" {
+				v := installedVersion(callCtx, lp)
+				if v == "" {
 					out.unanswered = append(out.unanswered, before[i])
 					skip(lp.ID, "helper: could not confirm the installed version")
 					continue
@@ -522,9 +537,9 @@ func (b *helperBatch) uniquePkgs() []string {
 
 // watch lists the tracked packages a request can change, with the versions
 // installed now. A pacman request is a full upgrade, so that is every tracked
-// package in the pacman database. Packages whose version cannot be read are left
-// out, because no change could be confirmed.
-func (b *helperBatch) watch(lf *genvfile.LockFile) ([]genvfile.LockedPackage, []helperPending) {
+// package in the pacman database. A package whose version cannot be read is left
+// out, because no change could be confirmed; unread names one of them.
+func (b *helperBatch) watch(ctx context.Context, lf *genvfile.LockFile) (watch []genvfile.LockedPackage, before []helperPending, unread string) {
 	all := slices.Clone(b.lps)
 	if b.manager == "pacman" && lf != nil {
 		for _, lp := range lf.Packages {
@@ -533,17 +548,28 @@ func (b *helperBatch) watch(lf *genvfile.LockFile) ([]genvfile.LockedPackage, []
 			}
 		}
 	}
-	var watch []genvfile.LockedPackage
-	var before []helperPending
 	for _, lp := range all {
-		v, err := helperQueryVersion(lp.Manager, lp.PkgName)
-		if err != nil || v == "" {
+		v := installedVersion(ctx, lp)
+		if v == "" {
+			unread = lp.ID
 			continue
 		}
 		watch = append(watch, lp)
 		before = append(before, helperPending{ID: lp.ID, Manager: lp.Manager, PkgName: lp.PkgName, From: v, SentAt: time.Now().UTC()})
 	}
-	return watch, before
+	return watch, before, unread
+}
+
+// installedVersion returns "" when the version cannot be read or time is up.
+func installedVersion(ctx context.Context, lp genvfile.LockedPackage) string {
+	if ctx.Err() != nil {
+		return ""
+	}
+	v, err := helperQueryVersion(lp.Manager, lp.PkgName)
+	if err != nil {
+		return ""
+	}
+	return v
 }
 
 // dropUnreadable removes packages without a known version from the request.
@@ -617,6 +643,9 @@ func lockedFromActions(actions []resolver.UpgradeAction) map[string]genvfile.Loc
 
 // helperQueryVersion reads an installed version. Tests replace it.
 var helperQueryVersion = func(manager, pkg string) (string, error) {
+	if inPacmanDB(manager) {
+		manager = "pacman" // one database; paru or yay may be missing
+	}
 	mgr := adapter.ByName(manager)
 	if mgr == nil {
 		return "", fmt.Errorf("unknown manager %q", manager)
@@ -707,6 +736,40 @@ func writeHelperPending(lockPath string, pending []helperPending) error {
 	return os.Rename(tmp, path)
 }
 
+// legacyPending reads the journal genv v4.8.0 shared between all lock files. It
+// had no From version, so the one in the lock stands in. The file is only read:
+// once the lock is up to date its entries have no effect.
+func legacyPending(lf *genvfile.LockFile, lockPath string, known []helperPending) []helperPending {
+	dir, err := genvfile.DefaultDir()
+	if err != nil {
+		return nil
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "updates-helper-pending.json"))
+	if err != nil {
+		return nil
+	}
+	var old []struct {
+		Lock string `json:"lock"`
+		helperPending
+	}
+	if json.Unmarshal(data, &old) != nil {
+		return nil
+	}
+	var out []helperPending
+	for _, e := range old {
+		if e.Lock != lockPath || time.Since(e.SentAt) > 7*24*time.Hour || pendingIndex(known, e.ID) >= 0 {
+			continue
+		}
+		for _, lp := range lf.Packages {
+			if lp.ID == e.ID && lp.InstalledVersion != "" {
+				e.From = lp.InstalledVersion
+				out = append(out, e.helperPending)
+			}
+		}
+	}
+	return out
+}
+
 func pendingIndex(list []helperPending, id string) int {
 	return slices.IndexFunc(list, func(p helperPending) bool { return p.ID == id })
 }
@@ -767,6 +830,7 @@ func reconcileHelperRequests(logger *slog.Logger, lf *genvfile.LockFile, lockPat
 	if err != nil && logger != nil {
 		logger.Warn("updates.apply.helper_pending", slog.Any("err", err))
 	}
+	pending = append(pending, legacyPending(lf, lockPath, pending)...)
 	giveUp := func(p helperPending, reason string) {
 		settled = append(settled, p)
 		if logger != nil {

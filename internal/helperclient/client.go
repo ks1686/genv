@@ -16,6 +16,9 @@ import (
 	"github.com/ks1686/genv/internal/helperserve"
 )
 
+// ErrNotSent means the helper was not reached, so it did nothing.
+var ErrNotSent = errors.New("helper not reached")
+
 // ErrNoResponse means the request was sent but no answer was read. The helper
 // may still be working on it, so the outcome is unknown.
 var ErrNoResponse = errors.New("no response from the helper")
@@ -48,7 +51,7 @@ func (c Client) Call(ctx context.Context, req helperserve.Request) (helperserve.
 	}
 	conn, err := dial(ctx, "unix", c.Socket)
 	if err != nil {
-		return helperserve.Response{}, err
+		return helperserve.Response{}, fmt.Errorf("%w: %w", ErrNotSent, err)
 	}
 	defer func() { _ = conn.Close() }()
 	deadline := time.Now().Add(timeout)
