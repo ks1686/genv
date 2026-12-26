@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+## v4.8.0 - 2026-12-26
+
+Minor: an opt-in privileged helper for unattended upgrades, and a read-only preflight. The helper is never installed or enabled on its own.
+
 ### Security
 
 - Build with Go 1.27, and update sigstore, go-crypto, minisign, compress, xz and `golang.org/x/sys`.

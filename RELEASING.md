@@ -62,6 +62,7 @@ publishes the AUR packages.
 | `v4.7.4` | Spec writes preserve a symlinked `genv.json`; hermetic tests on unclassified Linux hosts; current upload-artifact |
 | `v4.7.5` | Apply no longer duplicates rc source lines; status treats missing env, shell, and services as not yet applied |
 | `v4.7.6` | External archive install skips an unused hard link or symlink |
+| `v4.8.0` | Opt-in privileged update helper, `genv updates preflight`, specs are no longer HTML-escaped, Go 1.27 |
 
 Use pre-release suffixes (`-beta.N`, `-rc.N`) for any release that is not fully
 validated. GoReleaser's `skip_upload: auto` setting skips the Homebrew and Scoop
