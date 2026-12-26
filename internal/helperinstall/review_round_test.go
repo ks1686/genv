@@ -602,3 +602,23 @@ func buildGoStub(t *testing.T, dest, src string) {
 		t.Fatal(err)
 	}
 }
+
+func TestInstallRefusesRunningHelper(t *testing.T) {
+	env := newEnv(t)
+	env.installOK(t)
+	env.fake.Active = true
+	env.reopen(t)
+	bin := env.l.Path(env.l.BinaryDir, env.l.BinaryFile)
+	if err := os.WriteFile(bin, []byte("the running helper"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var errOut bytes.Buffer
+	env.cfg.Stderr = &errOut
+	code, _ := RunInstall(context.Background(), env.cfg)
+	if code == 0 || !strings.Contains(errOut.String(), "disable") {
+		t.Fatalf("code %d: %s", code, errOut.String())
+	}
+	if got, err := os.ReadFile(bin); err != nil || string(got) != "the running helper" {
+		t.Fatal("files of a running helper were replaced")
+	}
+}

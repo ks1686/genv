@@ -73,7 +73,7 @@ func TestServeRejectionTable(t *testing.T) {
 
 	t.Run("package not allowlisted", func(t *testing.T) {
 		resp := call(Request{
-			V: 1, Op: OpApplyTracked, Manager: "pacman", Packages: []string{"evil"},
+			V: 1, Op: OpApplyTracked, Manager: "apt", Packages: []string{"evil"},
 		})
 		if resp.OK || resp.Result != ResultDenied {
 			t.Fatalf("%+v", resp)
@@ -90,7 +90,7 @@ func TestServeRejectionTable(t *testing.T) {
 	t.Run("out of window deferred", func(t *testing.T) {
 		env.setNow(time.Date(2026, 1, 5, 12, 0, 0, 0, time.UTC)) // monday noon; window is sun 02-04
 		resp := call(Request{
-			V: 1, Op: OpApplyTracked, Manager: "pacman", Packages: []string{"nginx"},
+			V: 1, Op: OpApplyTracked, Manager: "apt", Packages: []string{"nginx"},
 		})
 		if !resp.OK || resp.Result != ResultDeferred {
 			t.Fatalf("%+v", resp)
@@ -100,14 +100,14 @@ func TestServeRejectionTable(t *testing.T) {
 	t.Run("apply tracked", func(t *testing.T) {
 		env.setNow(time.Date(2026, 1, 4, 3, 0, 0, 0, time.UTC)) // sunday 03:00 UTC
 		resp := call(Request{
-			V: 1, Op: OpApplyTracked, Manager: "pacman", Packages: []string{"nginx"},
+			V: 1, Op: OpApplyTracked, Manager: "apt", Packages: []string{"nginx"},
 		})
 		if !resp.OK || resp.Result != ResultApplied {
 			t.Fatalf("%+v", resp)
 		}
 		env.mu.Lock()
 		defer env.mu.Unlock()
-		if len(env.ran) == 0 || env.ran[0][0] != "pacman" {
+		if len(env.ran) == 0 || env.ran[0][0] != "apt-get" {
 			t.Fatalf("ran %v", env.ran)
 		}
 	})
@@ -124,12 +124,12 @@ func TestServeRejectionTable(t *testing.T) {
 		done := make(chan Response, 1)
 		go func() {
 			done <- call(Request{
-				V: 1, Op: OpApplyTracked, Manager: "pacman", Packages: []string{"nginx"},
+				V: 1, Op: OpApplyTracked, Manager: "apt", Packages: []string{"nginx"},
 			})
 		}()
 		<-block
 		resp2 := call(Request{
-			V: 1, Op: OpApplyTracked, Manager: "pacman", Packages: []string{"nginx"},
+			V: 1, Op: OpApplyTracked, Manager: "apt", Packages: []string{"nginx"},
 		})
 		close(release)
 		first := <-done
@@ -226,7 +226,7 @@ func newServeEnv(t *testing.T) *serveEnv {
 	policy := `{
   "schemaVersion": "1",
   "caller": {"uid": ` + itoa(uid) + `, "user": "tester"},
-  "tracked": {"enabled": true, "managers": ["pacman"], "packages": ["nginx"]},
+  "tracked": {"enabled": true, "managers": ["apt"], "packages": ["nginx"]},
   "system": {"enabled": false},
   "windows": [{"days": ["sun"], "start": "02:00", "end": "04:00", "timeZone": "UTC"}],
   "restart": {"mode": "none"}
@@ -262,6 +262,14 @@ func (e *serveEnv) setNow(now time.Time) {
 }
 
 func (e *serveEnv) start(t *testing.T) *Server {
+	t.Helper()
+	srv, _, _, _ := e.startCancelable(t)
+	return srv
+}
+
+// startCancelable also returns the serve context, its stop, and a channel that
+// closes when Serve returns.
+func (e *serveEnv) startCancelable(t *testing.T) (*Server, context.Context, context.CancelFunc, <-chan struct{}) {
 	t.Helper()
 	cfg := Config{
 		Layout:     e.layout,
@@ -303,16 +311,20 @@ func (e *serveEnv) start(t *testing.T) *Server {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	go func() { _ = srv.Serve(ctx) }()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = srv.Serve(ctx)
+	}()
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
 		if _, err := os.Stat(srv.SocketPath()); err == nil {
-			return srv
+			return srv, ctx, cancel, done
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
 	t.Fatal("socket not ready")
-	return srv
+	return srv, ctx, cancel, done
 }
 
 func itoa(u uint32) string {

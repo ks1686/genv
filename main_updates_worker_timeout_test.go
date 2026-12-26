@@ -10,6 +10,7 @@ import (
 
 	"github.com/ks1686/genv/internal/genvfile"
 	"github.com/ks1686/genv/internal/resolver"
+	"github.com/ks1686/genv/internal/service"
 	"github.com/ks1686/genv/internal/testutil"
 	"github.com/ks1686/genv/internal/upgrade"
 )
@@ -117,5 +118,16 @@ func TestUpdatesRunOnce_NotificationCompletesBeforeLogCloses(t *testing.T) {
 	}
 	if _, err := os.Stat(marker); err != nil {
 		t.Fatal("worker exited before the notification goroutine finished; notifications can race the closing log file")
+	}
+}
+
+// The run has to end, including its grace period, before the supervisor kills it.
+func TestUpdatesJobTimeout_leavesRoomToExit(t *testing.T) {
+	for _, interval := range []time.Duration{time.Minute, 5 * time.Minute, time.Hour, 48 * time.Hour} {
+		budget := service.ScheduledJobTimeOut(interval)
+		grace := min(updatesShutdownGrace, updatesShutdownReserve(interval)*2/3)
+		if total := updatesJobTimeout(interval) + grace; total >= budget || updatesJobTimeout(interval) < budget/2 {
+			t.Fatalf("%s: %s of %s", interval, total, budget)
+		}
 	}
 }

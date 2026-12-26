@@ -70,7 +70,8 @@ and
 Uninstall keeps the audit log unless
 .B \-\-purge
 is set. With autoApply, the per-user timer may ask an enabled helper
-to refresh package indexes and upgrade allowlisted packages. Windows prints not
+to refresh the apt index and upgrade allowlisted packages. A pacman request is a
+full system upgrade and needs system.enabled in the root policy. Windows prints not
 supported and exits 4.
 .B preflight
 shows the effective unattended policy for tracked packages. It does not refresh

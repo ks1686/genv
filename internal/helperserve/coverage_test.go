@@ -389,7 +389,7 @@ func TestApplyTrackedDenialBranches(t *testing.T) {
 	}
 	srv := env.start(t)
 	defer func() { _ = srv.Close() }()
-	r := dialCall(t, srv.SocketPath(), Request{V: 1, Op: OpApplyTracked, Manager: "pacman", Packages: []string{"nginx"}})
+	r := dialCall(t, srv.SocketPath(), Request{V: 1, Op: OpApplyTracked, Manager: "apt", Packages: []string{"nginx"}})
 	if r.OK || r.Result != ResultDenied || !strings.Contains(r.Reason, "tracked") {
 		t.Fatalf("tracked disabled %+v", r)
 	}
@@ -398,15 +398,15 @@ func TestApplyTrackedDenialBranches(t *testing.T) {
 	env2 := newServeEnv(t)
 	srv2 := env2.start(t)
 	defer func() { _ = srv2.Close() }()
-	r = dialCall(t, srv2.SocketPath(), Request{V: 1, Op: OpApplyTracked, Manager: "apt", Packages: []string{"nginx"}})
+	r = dialCall(t, srv2.SocketPath(), Request{V: 1, Op: OpApplyTracked, Manager: "dnf", Packages: []string{"nginx"}})
 	if r.OK || !strings.Contains(r.Reason, "manager") {
 		t.Fatalf("manager %+v", r)
 	}
-	r = dialCall(t, srv2.SocketPath(), Request{V: 1, Op: OpApplyTracked, Manager: "pacman", Packages: []string{"nginx", "evil"}})
+	r = dialCall(t, srv2.SocketPath(), Request{V: 1, Op: OpApplyTracked, Manager: "apt", Packages: []string{"nginx", "evil"}})
 	if r.OK || !strings.Contains(r.Reason, "package") {
 		t.Fatalf("partial packages %+v", r)
 	}
-	r = dialCall(t, srv2.SocketPath(), Request{V: 1, Op: OpApplyTracked, Manager: "pacman", Packages: []string{}})
+	r = dialCall(t, srv2.SocketPath(), Request{V: 1, Op: OpApplyTracked, Manager: "apt", Packages: []string{}})
 	if r.OK || r.Result != ResultDenied {
 		t.Fatalf("empty packages %+v", r)
 	}
@@ -417,7 +417,7 @@ func writeSystemPolicy(t *testing.T, env *serveEnv) {
 	policy := `{
   "schemaVersion": "1",
   "caller": {"uid": ` + itoa(env.uid) + `, "user": "tester"},
-  "tracked": {"enabled": true, "managers": ["pacman"], "packages": ["nginx"]},
+  "tracked": {"enabled": true, "managers": ["apt", "pacman"], "packages": ["nginx"]},
   "system": {"enabled": true},
   "windows": [{"days": ["sun"], "start": "02:00", "end": "04:00", "timeZone": "UTC"}],
   "restart": {"mode": "services", "services": ["nginx.service"]}

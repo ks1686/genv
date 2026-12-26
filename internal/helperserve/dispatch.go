@@ -78,6 +78,12 @@ func (s *Server) applyTracked(ctx context.Context, peer uint32, pol helperpolicy
 		_ = s.audit(peer, req.Op, resp.Result, resp.Reason, map[string]any{"manager": req.Manager})
 		return resp
 	}
+	if req.Manager == "pacman" && !p.System.Enabled {
+		resp.Result = ResultDenied
+		resp.Reason = "pacman needs system.enabled: Arch does not support partial upgrades"
+		_ = s.audit(peer, req.Op, resp.Result, resp.Reason, map[string]any{"manager": req.Manager})
+		return resp
+	}
 	allowed := intersect(req.Packages, p.Tracked.Packages)
 	if len(allowed) == 0 {
 		resp.Result = ResultDenied
@@ -85,7 +91,7 @@ func (s *Server) applyTracked(ctx context.Context, peer uint32, pol helperpolicy
 		_ = s.audit(peer, req.Op, resp.Result, resp.Reason, nil)
 		return resp
 	}
-	if len(allowed) != len(req.Packages) {
+	if slices.ContainsFunc(req.Packages, func(pkg string) bool { return !slices.Contains(allowed, pkg) }) {
 		resp.Result = ResultDenied
 		resp.Reason = "package not allowlisted"
 		_ = s.audit(peer, req.Op, resp.Result, resp.Reason, map[string]any{"requested": len(req.Packages), "allowed": len(allowed)})
@@ -115,10 +121,11 @@ func (s *Server) applyTracked(ctx context.Context, peer uint32, pol helperpolicy
 		return resp
 	}
 
-	return s.runMutating(ctx, peer, pol, OpApplyTracked, plans, true, map[string]any{
-		"manager":  req.Manager,
-		"packages": allowed,
-	})
+	detail := map[string]any{"manager": req.Manager, "packages": allowed}
+	if req.Manager == "pacman" {
+		detail["system"] = true // pacman -Syu upgrades everything
+	}
+	return s.runMutating(ctx, peer, pol, OpApplyTracked, plans, true, detail)
 }
 
 func (s *Server) applySystem(ctx context.Context, peer uint32, pol helperpolicy.Validated) Response {
@@ -193,6 +200,12 @@ func (s *Server) refreshIndex(ctx context.Context, peer uint32, pol helperpolicy
 func (s *Server) runMutating(ctx context.Context, peer uint32, pol helperpolicy.Validated, op string, plans [][]string, restart bool, detail map[string]any) Response {
 	resp := Response{V: ProtocolVersion, Op: op}
 
+	if ctx.Err() != nil {
+		resp.Result = ResultDenied
+		resp.Reason = "helper is stopping"
+		_ = s.audit(peer, op, resp.Result, resp.Reason, detail)
+		return resp
+	}
 	lock, err := s.holdUpdateLock()
 	if err != nil {
 		if errors.Is(err, securefs.ErrLockHeld) {
@@ -248,7 +261,8 @@ func (s *Server) runMutating(ctx context.Context, peer uint32, pol helperpolicy.
 
 	if restart && p.Restart.Mode == "services" {
 		for _, svc := range p.Restart.Services {
-			if err := s.cfg.Restart(ctx, svc); err != nil {
+			// The upgrade is done, so its restarts run even during a shutdown.
+			if err := s.cfg.Restart(context.WithoutCancel(ctx), svc); err != nil {
 				resp.Result = ResultFailed
 				resp.Reason = "restart: " + capReason(err.Error())
 				detail["restart"] = svc

@@ -23,13 +23,10 @@ func planTracked(manager string, packages []string) ([][]string, error) {
 	}
 	switch manager {
 	case "pacman":
-		// Refresh first: installing from a stale database can report success
-		// without installing the current version.
-		args := []string{"pacman", "-S", "--needed", "--noconfirm"}
-		return [][]string{
-			{"pacman", "-Sy", "--noconfirm"},
-			append(args, packages...),
-		}, nil
+		// Arch does not support partial upgrades: a refreshed database plus an
+		// upgrade of a few packages can leave the rest linked against missing
+		// libraries. applyTracked requires system.enabled for this plan.
+		return [][]string{{"pacman", "-Syu", "--noconfirm"}}, nil
 	case "apt":
 		install := append([]string{"apt-get", "install", "--only-upgrade", "-y"}, packages...)
 		return [][]string{
@@ -47,14 +44,12 @@ func planTracked(manager string, packages []string) ([][]string, error) {
 // planRefresh returns the index refresh argv for one manager.
 func planRefresh(manager string) ([]string, error) {
 	switch manager {
-	case "pacman":
-		return []string{"pacman", "-Sy", "--noconfirm"}, nil
 	case "apt":
 		return []string{"apt-get", "update"}, nil
-	case "dnf":
-		return []string{"dnf", "makecache", "--refresh"}, nil
 	default:
-		return nil, fmt.Errorf("manager %q is not privileged", manager)
+		// pacman: a refresh without a full upgrade sets up a partial upgrade.
+		// dnf: the caller reads its own cache and can refresh it without root.
+		return nil, fmt.Errorf("manager %q has no root index refresh", manager)
 	}
 }
 
@@ -79,7 +74,7 @@ func planSystem(goos string, lookPath func(string) (string, error)) ([][]string,
 			}, nil
 		}
 		if _, err := lookPath("dnf"); err == nil {
-			return [][]string{{"dnf", "upgrade", "-y"}}, nil
+			return [][]string{{"dnf", "upgrade", "--refresh", "-y"}}, nil
 		}
 		if _, err := lookPath("pacman"); err == nil {
 			return [][]string{{"pacman", "-Syu", "--noconfirm"}}, nil

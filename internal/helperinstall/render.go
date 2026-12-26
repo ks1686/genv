@@ -17,7 +17,10 @@ ConditionPathExists=/etc/genv/updates-policy.json
 Type=simple
 User=root
 ExecStart=/usr/local/libexec/genv-updates-helper updates helper serve --policy /etc/genv/updates-policy.json
-UMask=0177
+UMask=0022
+# Stopping waits for a running package transaction and never kills it.
+KillMode=process
+TimeoutStopSec=1800
 RuntimeDirectory=genv-updates-helper
 RuntimeDirectoryMode=0755
 PrivateTmp=yes
@@ -56,7 +59,10 @@ func RenderLaunchdPlist() []byte {
 	writeKey(&b, "UserName")
 	writeString(&b, "root")
 	writeKey(&b, "Umask")
-	b.WriteString("\t<integer>63</integer>\n")
+	b.WriteString("\t<integer>18</integer>\n") // 0022, for files that updates create
+	// Stopping waits for a running update.
+	writeKey(&b, "ExitTimeOut")
+	b.WriteString("\t<integer>1800</integer>\n")
 	writeKey(&b, "KeepAlive")
 	b.WriteString("\t<true/>\n")
 	writeKey(&b, "RunAtLoad")

@@ -4,6 +4,20 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+### Fixed
+
+- Privileged update helper. **If you enabled the helper from v4.8.0, run `genv updates helper disable` while no update is running, then `install` and `enable` it again with this version.**
+  - `pacman` no longer refreshes the package database and then upgrades only the tracked packages, which can break other programs on Arch. A `pacman` request is now a full `pacman -Syu`, and it is refused unless the root policy sets `system.enabled`. With `checkupdates` (pacman-contrib) installed, new versions are found without changing the system database.
+  - Disabling, uninstalling or stopping the helper waits for a running package operation and its service restarts. It could stop `apt`, `dnf` or `pacman` halfway.
+  - A request is recorded before it is sent and stays on record until the lock is saved and services are restarted, so a run that is stopped early no longer loses an upgrade or its restart. An old request is checked before it is dropped, also with an interval of more than a day.
+  - Only packages whose installed version changed are reported as upgraded.
+  - Two tracked packages with the same package name no longer block their batch.
+  - `dnf` updates are found with current metadata.
+  - `install` refuses to replace a running helper.
+  - Files that package scripts create under the helper are no longer readable by root only.
+- An unattended run restarts the services that watch an upgraded package even when another package failed. The restart was skipped, and no later run made up for it.
+- A scheduled run ends before the supervisor's time limit instead of exactly at it, so it can finish a package operation and save the lock.
+
 ## v4.8.0 - 2026-12-26
 
 Minor: an opt-in privileged helper for unattended upgrades, and a read-only preflight. The helper is never installed or enabled on its own.

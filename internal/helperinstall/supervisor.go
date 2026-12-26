@@ -16,13 +16,18 @@ import (
 
 const supervisorTimeout = 15 * time.Second
 
+// supervisorStopTimeout covers the unit's own stop timeout: the helper finishes
+// a running package transaction before it exits.
+const supervisorStopTimeout = 31 * time.Minute
+
 const childPATH = "PATH=/usr/sbin:/usr/bin:/sbin:/bin"
 
 // NewExecSupervisor returns the real systemd or launchd supervisor.
 // root is "/" in production. timeout 0 uses the 15s default.
 func NewExecSupervisor(goos, root string, uid, gid uint32, timeout time.Duration, label string) Supervisor {
+	stopTimeout := timeout
 	if timeout <= 0 {
-		timeout = supervisorTimeout
+		timeout, stopTimeout = supervisorTimeout, supervisorStopTimeout
 	}
 	kind := "systemd"
 	if goos == "darwin" {
@@ -31,13 +36,13 @@ func NewExecSupervisor(goos, root string, uid, gid uint32, timeout time.Duration
 	if root == "" {
 		root = "/"
 	}
-	return &execSupervisor{kind: kind, root: root, uid: uid, gid: gid, timeout: timeout, label: label, goos: goos}
+	return &execSupervisor{kind: kind, root: root, uid: uid, gid: gid, timeout: timeout, stopTimeout: stopTimeout, label: label, goos: goos}
 }
 
 type execSupervisor struct {
 	kind, root, label, goos string
 	uid, gid                uint32
-	timeout                 time.Duration
+	timeout, stopTimeout    time.Duration
 }
 
 func (s *execSupervisor) Kind() string { return s.kind }
@@ -95,11 +100,15 @@ func (s *execSupervisor) Available(ctx context.Context) error {
 }
 
 func (s *execSupervisor) run(ctx context.Context, args ...string) ([]byte, error) {
+	return s.runFor(ctx, s.timeout, args...)
+}
+
+func (s *execSupervisor) runFor(ctx context.Context, timeout time.Duration, args ...string) ([]byte, error) {
 	bin, err := s.pick()
 	if err != nil {
 		return nil, err
 	}
-	cctx, cancel := context.WithTimeout(ctx, s.timeout)
+	cctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	cmd := exec.CommandContext(cctx, bin, args...)
 	cmd.Env = []string{childPATH}
@@ -132,7 +141,7 @@ func (s *execSupervisor) DeactivateAndForget(ctx context.Context) error {
 			if errors.Is(err, errSupervisorTimeout) {
 				return err
 			}
-		} else if _, err := s.run(ctx, "bootout", "system/"+s.label); err != nil {
+		} else if _, err := s.runFor(ctx, s.stopTimeout, "bootout", "system/"+s.label); err != nil {
 			return err
 		}
 		// Clear the persistent enable override so a later reinstall stays Disabled
@@ -151,7 +160,7 @@ func (s *execSupervisor) DeactivateAndForget(ctx context.Context) error {
 		}
 		return nil
 	}
-	if _, err := s.run(ctx, "disable", "--now", s.label); err != nil {
+	if _, err := s.runFor(ctx, s.stopTimeout, "disable", "--now", s.label); err != nil {
 		return err
 	}
 	_, err = s.run(ctx, "reset-failed", s.label)
@@ -191,7 +200,7 @@ func (s *execSupervisor) Disable(ctx context.Context) error {
 	if s.kind == "launchd" {
 		_, err := s.run(ctx, "print", "system/"+s.label)
 		if err == nil {
-			if _, err := s.run(ctx, "bootout", "system/"+s.label); err != nil {
+			if _, err := s.runFor(ctx, s.stopTimeout, "bootout", "system/"+s.label); err != nil {
 				return err
 			}
 		} else if errors.Is(err, errSupervisorTimeout) {
@@ -200,7 +209,7 @@ func (s *execSupervisor) Disable(ctx context.Context) error {
 		_, err = s.run(ctx, "disable", "system/"+s.label)
 		return err
 	}
-	if _, err := s.run(ctx, "disable", "--now", s.label); err != nil {
+	if _, err := s.runFor(ctx, s.stopTimeout, "disable", "--now", s.label); err != nil {
 		return err
 	}
 	_, err := s.run(ctx, "reset-failed", s.label)

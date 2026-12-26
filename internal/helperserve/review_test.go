@@ -3,6 +3,7 @@
 package helperserve
 
 import (
+	"context"
 	"net"
 	"os"
 	"slices"
@@ -57,7 +58,7 @@ func TestStrangersNotAudited(t *testing.T) {
 	srv := env.start(t)
 	defer func() { _ = srv.Close() }()
 	env.setPeer(env.uid + 1)
-	for _, req := range []Request{{V: 99, Op: "flood"}, {V: 1, Op: "flood"}, {V: 1, Op: OpRefreshIndex, Manager: "pacman"}} {
+	for _, req := range []Request{{V: 99, Op: "flood"}, {V: 1, Op: "flood"}, {V: 1, Op: OpRefreshIndex, Manager: "apt"}} {
 		if r := dialCall(t, srv.SocketPath(), req); r.OK || !strings.Contains(r.Reason, "uid") {
 			t.Fatalf("%+v", r)
 		}
@@ -73,50 +74,51 @@ func TestRefreshIndex(t *testing.T) {
 	srv := env.start(t)
 	defer func() { _ = srv.Close() }()
 
-	r := dialCall(t, srv.SocketPath(), Request{V: 1, Op: OpRefreshIndex, Manager: "pacman"})
+	r := dialCall(t, srv.SocketPath(), Request{V: 1, Op: OpRefreshIndex, Manager: "apt"})
 	if !r.OK || r.Result != ResultApplied {
 		t.Fatalf("%+v", r)
 	}
 	env.mu.Lock()
 	ran, restarts := slices.Clone(env.ran), env.restarts
 	env.mu.Unlock()
-	if len(ran) != 1 || !slices.Equal(ran[0], []string{"pacman", "-Sy", "--noconfirm"}) {
+	if len(ran) != 1 || !slices.Equal(ran[0], []string{"apt-get", "update"}) {
 		t.Fatalf("ran %v", ran)
 	}
 	if restarts != 0 {
 		t.Fatal("a refresh must not restart services")
 	}
 	for _, req := range []Request{
-		{V: 1, Op: OpRefreshIndex, Manager: "apt"},
-		{V: 1, Op: OpRefreshIndex, Manager: "pacman", Packages: []string{"nginx"}},
+		{V: 1, Op: OpRefreshIndex, Manager: "dnf"},
+		{V: 1, Op: OpRefreshIndex, Manager: "pacman"}, // would set up a partial upgrade
+		{V: 1, Op: OpRefreshIndex, Manager: "apt", Packages: []string{"nginx"}},
 	} {
 		if r := dialCall(t, srv.SocketPath(), req); r.OK || r.Result != ResultDenied {
 			t.Fatalf("%+v -> %+v", req, r)
 		}
 	}
 	env.setNow(time.Date(2026, 1, 5, 12, 0, 0, 0, time.UTC))
-	if r := dialCall(t, srv.SocketPath(), Request{V: 1, Op: OpRefreshIndex, Manager: "pacman"}); r.Result != ResultDeferred {
+	if r := dialCall(t, srv.SocketPath(), Request{V: 1, Op: OpRefreshIndex, Manager: "apt"}); r.Result != ResultDeferred {
 		t.Fatalf("outside window: %+v", r)
 	}
 }
 
 func TestPlanRefresh(t *testing.T) {
-	for _, m := range []string{"pacman", "apt", "dnf"} {
-		if p, err := planRefresh(m); err != nil || len(p) < 2 {
-			t.Fatalf("%s: %v %v", m, p, err)
+	if p, err := planRefresh("apt"); err != nil || len(p) != 2 {
+		t.Fatalf("apt: %v %v", p, err)
+	}
+	for _, m := range []string{"pacman", "dnf", "brew"} {
+		if _, err := planRefresh(m); err == nil {
+			t.Fatalf("%s accepted", m)
 		}
 	}
-	if _, err := planRefresh("brew"); err == nil {
-		t.Fatal("brew accepted")
-	}
 	p, err := planTracked("pacman", []string{"nginx"})
-	if err != nil || len(p) != 2 || p[0][1] != "-Sy" || p[1][1] != "-S" {
-		t.Fatalf("pacman must refresh before it installs: %v %v", p, err)
+	if err != nil || len(p) != 1 || !slices.Equal(p[0], []string{"pacman", "-Syu", "--noconfirm"}) {
+		t.Fatalf("pacman must only do full upgrades: %v %v", p, err)
 	}
 }
 
 func TestAuditFailures(t *testing.T) {
-	apply := Request{V: 1, Op: OpApplyTracked, Manager: "pacman", Packages: []string{"nginx"}}
+	apply := Request{V: 1, Op: OpApplyTracked, Manager: "apt", Packages: []string{"nginx"}}
 
 	// Nothing runs when the start cannot be recorded.
 	t.Run("start", func(t *testing.T) {
@@ -152,4 +154,101 @@ func TestAuditFailures(t *testing.T) {
 			t.Fatalf("%+v", r)
 		}
 	})
+}
+
+func TestPacmanNeedsSystemScope(t *testing.T) {
+	apply := Request{V: 1, Op: OpApplyTracked, Manager: "pacman", Packages: []string{"nginx"}}
+	for _, system := range []bool{false, true} {
+		env := newServeEnv(t)
+		writeSystemPolicy(t, env)
+		path := env.layout.Path(env.layout.PolicyDir, env.layout.PolicyFile)
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !system {
+			raw = []byte(strings.Replace(string(raw), `"system": {"enabled": true}`, `"system": {"enabled": false}`, 1))
+			if err := os.WriteFile(path, raw, 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		srv := env.start(t)
+		r := dialCall(t, srv.SocketPath(), apply)
+		_ = srv.Close()
+		if system != (r.Result == ResultApplied) || !system && !strings.Contains(r.Reason, "partial") {
+			t.Fatalf("system=%v: %+v", system, r)
+		}
+		if ran := len(env.ran); system != (ran == 1) {
+			t.Fatalf("system=%v ran %v", system, env.ran)
+		}
+	}
+}
+
+func TestDuplicatePackageNames(t *testing.T) {
+	env := newServeEnv(t)
+	srv := env.start(t)
+	defer func() { _ = srv.Close() }()
+	r := dialCall(t, srv.SocketPath(), Request{V: 1, Op: OpApplyTracked, Manager: "apt", Packages: []string{"nginx", "nginx"}})
+	if r.Result != ResultApplied {
+		t.Fatalf("%+v", r)
+	}
+}
+
+// A stop waits for the running package command and its restarts, answers the
+// client, and is not held up by a connection that never sent a request.
+func TestStopWaitsForRunningUpgrade(t *testing.T) {
+	env := newServeEnv(t)
+	writeSystemPolicy(t, env)
+	running, release := make(chan struct{}), make(chan struct{})
+	env.runHook = func(argv []string) {
+		if len(argv) > 1 && argv[1] == "install" {
+			close(running)
+			<-release
+		}
+	}
+	srv, ctx, stop, done := env.startCancelable(t)
+	defer func() { _ = srv.Close() }()
+	idle, err := net.Dial("unix", srv.SocketPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = idle.Close() }()
+	answer := make(chan Response, 1)
+	sock := srv.SocketPath()
+	go func() {
+		answer <- dialCall(t, sock, Request{V: 1, Op: OpApplyTracked, Manager: "apt", Packages: []string{"nginx"}})
+	}()
+	<-running
+	stop()
+	<-ctx.Done()
+	select {
+	case <-done:
+		t.Fatal("stopped during a package transaction")
+	case <-time.After(200 * time.Millisecond):
+	}
+	close(release)
+	if r := <-answer; r.Result != ResultApplied {
+		t.Fatalf("%+v", r)
+	}
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("did not stop after the upgrade finished")
+	}
+	env.mu.Lock()
+	defer env.mu.Unlock()
+	if env.restarts != 1 {
+		t.Fatalf("restarts %d", env.restarts)
+	}
+}
+
+func TestRunSurvivesStop(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	time.AfterFunc(100*time.Millisecond, cancel)
+	if err := defaultRun(ctx, []string{"sleep", "0.4"}); err != nil {
+		t.Fatalf("a stop killed the command: %v", err)
+	}
+	if err := defaultRun(ctx, []string{"true"}); err == nil {
+		t.Fatal("started a new command while stopping")
+	}
 }

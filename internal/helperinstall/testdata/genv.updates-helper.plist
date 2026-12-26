@@ -16,7 +16,9 @@
 	<key>UserName</key>
 	<string>root</string>
 	<key>Umask</key>
-	<integer>63</integer>
+	<integer>18</integer>
+	<key>ExitTimeOut</key>
+	<integer>1800</integer>
 	<key>KeepAlive</key>
 	<true/>
 	<key>RunAtLoad</key>

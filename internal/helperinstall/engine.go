@@ -59,6 +59,19 @@ func RunInstall(ctx context.Context, cfg RunConfig) (int, Report) {
 	if afterLock != nil {
 		afterLock()
 	}
+	// Replacing the files under a running helper would leave the old program
+	// serving while status describes the new one.
+	if cfg.Supervisor != nil {
+		st, err := cfg.Supervisor.Inspect(ctx)
+		if err != nil {
+			say(cfg.err(), "genv updates helper install: %v\n", err)
+			return 4, Report{}
+		}
+		if st.Active {
+			say(cfg.err(), "genv updates helper install: the helper is running; run `genv updates helper disable` first\n")
+			return 4, Report{State: StateActive}
+		}
+	}
 
 	data, err := securefs.ReadSourceFile(cfg.PolicyPath, helperpolicy.MaxPolicyBytes)
 	if err != nil {
@@ -218,6 +231,7 @@ func RunDisable(ctx context.Context, cfg RunConfig) (int, Report) {
 		say(cfg.err(), "genv updates helper disable: no supervisor\n")
 		return 4, Report{}
 	}
+	say(cfg.out(), "stopping the helper; a running package update finishes first\n")
 	if err := cfg.Supervisor.Disable(ctx); err != nil {
 		say(cfg.err(), "genv updates helper disable: %v\n", err)
 		return 4, Report{}

@@ -14,6 +14,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
+	"syscall"
 	"time"
 
 	"github.com/ks1686/genv/internal/helperinstall"
@@ -131,7 +133,8 @@ func New(cfg Config) (*Server, error) {
 	return &Server{cfg: cfg, ln: ln, socket: sock, serveLock: lock}, nil
 }
 
-// Serve accepts connections until ctx is done.
+// Serve accepts connections until ctx is done. It then waits for handlers, so
+// stopping the helper never interrupts a running package transaction.
 func (s *Server) Serve(ctx context.Context) error {
 	go func() {
 		<-ctx.Done()
@@ -142,6 +145,8 @@ func (s *Server) Serve(ctx context.Context) error {
 	// root-daemon goroutines / read buffers.
 	trusted := make(chan struct{}, maxConcurrentConns)
 	untrusted := make(chan struct{}, maxUntrustedConns)
+	var handlers sync.WaitGroup
+	defer handlers.Wait()
 	for {
 		conn, err := s.ln.Accept()
 		if err != nil {
@@ -163,7 +168,9 @@ func (s *Server) Serve(ctx context.Context) error {
 		}
 		select {
 		case sem <- struct{}{}:
+			handlers.Add(1)
 			go func(c *net.UnixConn) {
+				defer handlers.Done()
 				defer func() { <-sem }()
 				s.handle(ctx, c, deadline)
 			}(uc)
@@ -205,6 +212,9 @@ func (s *Server) peerIsCaller(conn *net.UnixConn) bool {
 func (s *Server) handle(ctx context.Context, conn *net.UnixConn, deadline time.Duration) {
 	defer func() { _ = conn.Close() }()
 	_ = conn.SetDeadline(time.Now().Add(deadline))
+	// A connection that has not sent its request must not delay a stop.
+	stopReading := context.AfterFunc(ctx, func() { _ = conn.SetReadDeadline(time.Unix(1, 0)) })
+	defer stopReading()
 
 	// Read the framed request before peercred deny/close. Clients Write then
 	// Read; answering peercred failure before draining the line races the
@@ -277,6 +287,8 @@ func defaultRun(ctx context.Context, argv []string) error {
 	// SIGKILL apt/dpkg/pacman/dnf mid-transaction.
 	cmd := exec.Command(argv[0], argv[1:]...)
 	cmd.Env = []string{"PATH=/usr/sbin:/usr/bin:/sbin:/bin", "LANG=C"}
+	// Its own process group: a signal to the helper must not reach it.
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	if err := cmd.Run(); err != nil {
 		// Omit subprocess stdout/stderr: it may contain repository credentials.
 		return fmt.Errorf("%s failed", argv[0])
