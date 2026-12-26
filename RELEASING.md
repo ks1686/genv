@@ -353,7 +353,7 @@ paru -S genv       # builds from source
 
 3. **Update CHANGELOG.md** — move the `Unreleased` section to the new version with today's date.
 
-4. **Create and push an annotated tag:**
+4. **Create and push an annotated tag** to GitLab (`origin`). The mirror copies it to GitHub, where the release workflow runs:
 
    ```bash
    git checkout main

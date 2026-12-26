@@ -1,5 +1,9 @@
 # Agent Instructions for genv
 
+## Where to push
+
+The main copy of this repository is `https://gitlab.peapod.fyi/ks1686/genv`. GitHub is a mirror that also builds the releases and hosts the downloads. Push commits and tags to GitLab, never to GitHub: a commit made only on GitHub stops the mirror.
+
 ## Project Overview
 
 **genv** is a Go CLI tool that tracks, syncs, and reproduces software environments across Linux, macOS, native Windows, and WSL2. It sits as a thin layer on top of existing package managers (`pacman`, `paru`, `yay`, `apt`, `dnf`, `apk`, `snap`, `brew`, `linuxbrew`, `bun`, `uv`, `winget`, `scoop`, `choco`) and uses a declarative model: edit `genv.json`, run `genv apply`, and the tool makes reality match the spec.
