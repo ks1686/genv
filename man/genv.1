@@ -69,7 +69,8 @@ and
 .B \-\-binary\-sha256.
 Uninstall keeps the audit log unless
 .B \-\-purge
-is set. The per-user timer does not call the helper. Windows prints not
+is set. With autoApply, the per-user timer may ask an enabled helper
+to refresh package indexes and upgrade allowlisted packages. Windows prints not
 supported and exits 4.
 .B preflight
 shows the effective unattended policy for tracked packages. It does not refresh

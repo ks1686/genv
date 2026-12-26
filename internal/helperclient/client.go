@@ -8,12 +8,17 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"time"
 
 	"github.com/ks1686/genv/internal/helperserve"
 )
+
+// ErrNoResponse means the request was sent but no answer was read. The helper
+// may still be working on it, so the outcome is unknown.
+var ErrNoResponse = errors.New("no response from the helper")
 
 // Client talks to a helperserve socket.
 type Client struct {
@@ -22,7 +27,8 @@ type Client struct {
 	Dial    func(ctx context.Context, network, address string) (net.Conn, error)
 }
 
-// Call sends one request and reads one response.
+// Call sends one request and reads one response. It stops waiting when ctx ends
+// or after Timeout, whichever comes first. The helper is not interrupted.
 func (c Client) Call(ctx context.Context, req helperserve.Request) (helperserve.Response, error) {
 	if req.V == 0 {
 		req.V = helperserve.ProtocolVersion
@@ -45,7 +51,13 @@ func (c Client) Call(ctx context.Context, req helperserve.Request) (helperserve.
 		return helperserve.Response{}, err
 	}
 	defer func() { _ = conn.Close() }()
-	_ = conn.SetDeadline(time.Now().Add(timeout))
+	deadline := time.Now().Add(timeout)
+	if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
+		deadline = d
+	}
+	_ = conn.SetDeadline(deadline)
+	stop := context.AfterFunc(ctx, func() { _ = conn.SetDeadline(time.Unix(1, 0)) })
+	defer stop()
 
 	body, err := json.Marshal(req)
 	if err != nil {
@@ -56,7 +68,7 @@ func (c Client) Call(ctx context.Context, req helperserve.Request) (helperserve.
 	}
 	line, err := bufio.NewReader(conn).ReadBytes('\n')
 	if err != nil {
-		return helperserve.Response{}, err
+		return helperserve.Response{}, fmt.Errorf("%w: %w", ErrNoResponse, err)
 	}
 	var resp helperserve.Response
 	if err := json.Unmarshal(line, &resp); err != nil {

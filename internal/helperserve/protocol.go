@@ -13,12 +13,17 @@ const (
 	OpStatus       = "status"
 	OpApplyTracked = "apply-tracked"
 	OpApplySystem  = "apply-system"
+	// OpRefreshIndex refreshes one allowlisted manager's package index, so the
+	// caller plans from current data. It installs nothing.
+	OpRefreshIndex = "refresh-index"
 
 	ResultPong     = "pong"
 	ResultApplied  = "applied"
 	ResultDeferred = "deferred"
 	ResultDenied   = "denied"
 	ResultFailed   = "failed"
+	// ResultStarted appears only in the audit log, before a root command runs.
+	ResultStarted = "started"
 )
 
 // Request is one framed client message. Unknown fields are rejected.

@@ -24,11 +24,15 @@ import (
 const (
 	maxRequestBytes    = 64 << 10
 	maxConcurrentConns = 16
-	updateLockName     = "update.lock"
-	serveLockName      = "serve.lock"
-	socketMode         = 0o666
-	readDeadline       = 60 * time.Second
-	writeDeadline      = 30 * time.Second
+	// Peers that are not the policy caller get their own few slots and a short
+	// deadline, so they can never use up the caller's slots.
+	maxUntrustedConns     = 4
+	untrustedReadDeadline = 2 * time.Second
+	updateLockName        = "update.lock"
+	serveLockName         = "serve.lock"
+	socketMode            = 0o666
+	readDeadline          = 60 * time.Second
+	writeDeadline         = 30 * time.Second
 )
 
 // Config is the serve process configuration. Tests inject Layout.Root and fakes.
@@ -136,7 +140,8 @@ func (s *Server) Serve(ctx context.Context) error {
 	// Socket mode is world-writable (peercred is the auth gate). Cap in-flight
 	// handlers so an unauthenticated local user cannot fan out unbounded
 	// root-daemon goroutines / read buffers.
-	sem := make(chan struct{}, maxConcurrentConns)
+	trusted := make(chan struct{}, maxConcurrentConns)
+	untrusted := make(chan struct{}, maxUntrustedConns)
 	for {
 		conn, err := s.ln.Accept()
 		if err != nil {
@@ -150,11 +155,17 @@ func (s *Server) Serve(ctx context.Context) error {
 			_ = conn.Close()
 			continue
 		}
+		// This only picks the slot pool. dispatch checks the peer again
+		// against a freshly loaded policy before it does anything.
+		sem, deadline := untrusted, untrustedReadDeadline
+		if s.peerIsCaller(uc) {
+			sem, deadline = trusted, readDeadline
+		}
 		select {
 		case sem <- struct{}{}:
 			go func(c *net.UnixConn) {
 				defer func() { <-sem }()
-				s.handle(ctx, c)
+				s.handle(ctx, c, deadline)
 			}(uc)
 		default:
 			_ = uc.Close()
@@ -181,9 +192,19 @@ func (s *Server) Close() error {
 // SocketPath returns the bound socket path.
 func (s *Server) SocketPath() string { return s.socket }
 
-func (s *Server) handle(ctx context.Context, conn *net.UnixConn) {
+// peerIsCaller reports whether the connected uid is the policy's caller.
+func (s *Server) peerIsCaller(conn *net.UnixConn) bool {
+	uid, err := s.cfg.PeerUID(conn)
+	if err != nil {
+		return false
+	}
+	pol, err := s.loadPolicy()
+	return err == nil && uid == pol.Policy().Caller.UID
+}
+
+func (s *Server) handle(ctx context.Context, conn *net.UnixConn, deadline time.Duration) {
 	defer func() { _ = conn.Close() }()
-	_ = conn.SetDeadline(time.Now().Add(readDeadline))
+	_ = conn.SetDeadline(time.Now().Add(deadline))
 
 	// Read the framed request before peercred deny/close. Clients Write then
 	// Read; answering peercred failure before draining the line races the

@@ -116,8 +116,9 @@ func TestServeRejectionTable(t *testing.T) {
 		env.setNow(time.Date(2026, 1, 4, 3, 0, 0, 0, time.UTC))
 		block := make(chan struct{})
 		release := make(chan struct{})
+		var started sync.Once
 		env.runHook = func([]string) {
-			close(block)
+			started.Do(func() { close(block) })
 			<-release
 		}
 		done := make(chan Response, 1)
@@ -190,6 +191,7 @@ type serveEnv struct {
 	ran      [][]string
 	runHook  func([]string)
 	lookPath func(string) (string, error)
+	restarts int
 }
 
 func newServeEnv(t *testing.T) *serveEnv {
@@ -288,7 +290,12 @@ func (e *serveEnv) start(t *testing.T) *Server {
 			}
 			return nil
 		},
-		Restart: func(context.Context, string) error { return nil },
+		Restart: func(context.Context, string) error {
+			e.mu.Lock()
+			defer e.mu.Unlock()
+			e.restarts++
+			return nil
+		},
 	}
 	srv, err := New(cfg)
 	if err != nil {

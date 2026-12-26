@@ -4,9 +4,14 @@ package main
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 
@@ -14,8 +19,12 @@ import (
 	"github.com/ks1686/genv/internal/genvfile"
 	"github.com/ks1686/genv/internal/helperclient"
 	"github.com/ks1686/genv/internal/helperinstall"
+	"github.com/ks1686/genv/internal/helperpolicy"
 	"github.com/ks1686/genv/internal/helperserve"
+	"github.com/ks1686/genv/internal/output"
 	"github.com/ks1686/genv/internal/resolver"
+	"github.com/ks1686/genv/internal/schema"
+	"github.com/ks1686/genv/internal/upgrade"
 )
 
 // helperSocketPath resolves the installed helper socket. Tests replace it.
@@ -61,6 +70,84 @@ type helperBatch struct {
 	pkgs    []string
 	lps     []genvfile.LockedPackage
 	skips   []resolver.SkippedPackage
+}
+
+// helperAllowlist asks the helper which managers and packages root allows.
+// It only keeps requests narrow; the helper checks every request itself.
+func helperAllowlist(ctx context.Context, socket string) (helperpolicy.TrackedSummary, error) {
+	resp, err := helperCall(ctx, socket, helperserve.Request{Op: helperserve.OpStatus})
+	if err != nil {
+		return helperpolicy.TrackedSummary{}, err
+	}
+	if !resp.OK {
+		return helperpolicy.TrackedSummary{}, fmt.Errorf("helper %s: %s", resp.Result, resp.Reason)
+	}
+	var sum helperpolicy.Summary
+	if err := json.Unmarshal(resp.Detail, &sum); err != nil {
+		return helperpolicy.TrackedSummary{}, fmt.Errorf("helper status: %w", err)
+	}
+	return sum.Tracked, nil
+}
+
+func helperAllows(allow helperpolicy.TrackedSummary, manager, pkg string) bool {
+	return allow.Enabled && slices.Contains(allow.Managers, manager) && slices.Contains(allow.Packages, pkg)
+}
+
+func logHelperUnreachable(logger *slog.Logger, op string, err error) {
+	if logger != nil {
+		logger.Info("updates.apply.helper",
+			slog.String("op", op),
+			slog.String("result", "unreachable"),
+			slog.String("reason", sanitizeAndBoundUpdatesDiagnostic(err.Error(), updatesDiagnosticLimit)),
+		)
+	}
+}
+
+// refreshIndexesViaHelper refreshes the package indexes the worker cannot
+// refresh without elevation. Without it, planning reads stale lists and never
+// finds the updates the helper could apply. Only managers with a tracked,
+// allowlisted package are refreshed.
+func refreshIndexesViaHelper(ctx context.Context, logger *slog.Logger, spec *schema.GenvFile, lf *genvfile.LockFile, filters output.UpgradeFilters) {
+	socket, err := helperSocketPath()
+	if err != nil || socket == "" {
+		return
+	}
+	if _, err := os.Stat(socket); err != nil {
+		return
+	}
+	kept, _, _, err := upgrade.ApplyFilters(spec, lf, filters)
+	if err != nil || !slices.ContainsFunc(kept, func(lp genvfile.LockedPackage) bool { return helperManagerOK(lp.Manager) }) {
+		return
+	}
+	if resolver.PrivilegeProbe() {
+		return // the planner refreshes these itself
+	}
+	allow, err := helperAllowlist(ctx, socket)
+	if err != nil {
+		logHelperUnreachable(logger, helperserve.OpStatus, err)
+		return
+	}
+	done := map[string]bool{}
+	for _, lp := range kept {
+		if done[lp.Manager] || !helperManagerOK(lp.Manager) || !helperAllows(allow, lp.Manager, lp.PkgName) {
+			continue
+		}
+		done[lp.Manager] = true
+		callCtx, cancel := context.WithTimeout(ctx, resolver.DefaultIndexRefreshTimeout)
+		resp, err := helperCall(callCtx, socket, helperserve.Request{Op: helperserve.OpRefreshIndex, Manager: lp.Manager})
+		cancel()
+		if err != nil {
+			logHelperUnreachable(logger, helperserve.OpRefreshIndex, err)
+			continue
+		}
+		if logger != nil {
+			logger.Info("updates.check.helper_refresh",
+				slog.String("manager", lp.Manager),
+				slog.String("result", resp.Result),
+				slog.String("reason", sanitizeAndBoundUpdatesDiagnostic(resp.Reason, updatesDiagnosticLimit)),
+			)
+		}
+	}
 }
 
 // applyHelperDelegations tries the privileged helper for elevation-skipped
@@ -122,20 +209,30 @@ func applyHelperDelegations(ctx context.Context, logger *slog.Logger, skipped []
 		return out
 	}
 
+	allow, err := helperAllowlist(ctx, socket)
+	if err != nil {
+		logHelperUnreachable(logger, helperserve.OpStatus, err)
+		out.Skipped = append(leftover, flattenBatchSkips(batches, order)...)
+		return out
+	}
+
 	for _, mgr := range order {
-		b := batches[mgr]
+		// One package outside the policy must not block the allowed ones.
+		b, refused := batches[mgr].split(allow)
+		out.Skipped = append(out.Skipped, refused...)
+		if len(b.pkgs) == 0 {
+			continue
+		}
 		resp, err := helperCall(ctx, socket, helperserve.Request{
 			Op:       helperserve.OpApplyTracked,
 			Manager:  b.manager,
 			Packages: b.pkgs,
 		})
 		if err != nil {
-			if logger != nil {
-				logger.Info("updates.apply.helper",
-					slog.String("manager", b.manager),
-					slog.String("result", "unreachable"),
-					slog.String("reason", sanitizeAndBoundUpdatesDiagnostic(err.Error(), updatesDiagnosticLimit)),
-				)
+			logHelperUnreachable(logger, helperserve.OpApplyTracked, err)
+			if errors.Is(err, helperclient.ErrNoResponse) {
+				// The helper may still finish this. The next run checks.
+				rememberHelperRequest(logger, lockPath, b.lps)
 			}
 			out.Skipped = append(out.Skipped, b.skips...)
 			continue
@@ -145,6 +242,9 @@ func applyHelperDelegations(ctx context.Context, logger *slog.Logger, skipped []
 			upgraded := refreshHelperVersions(b.lps)
 			out.Upgraded = append(out.Upgraded, upgraded...)
 			if logger != nil {
+				if resp.Reason != "" {
+					logger.Warn("updates.apply.helper", slog.String("manager", b.manager), slog.String("reason", sanitizeAndBoundUpdatesDiagnostic(resp.Reason, updatesDiagnosticLimit)))
+				}
 				for _, lp := range upgraded {
 					logger.Info("updates.apply.helper",
 						slog.String("id", lp.ID),
@@ -172,7 +272,13 @@ func applyHelperDelegations(ctx context.Context, logger *slog.Logger, skipped []
 		case helperserve.ResultFailed:
 			reason := sanitizeAndBoundUpdatesDiagnostic(resp.Reason, updatesDiagnosticLimit)
 			out.Errors = append(out.Errors, errHelperFailed(b.manager, reason))
-			for _, sk := range b.skips {
+			// Some or all packages may have changed before the failure.
+			after := refreshHelperVersions(b.lps)
+			for i, sk := range b.skips {
+				if after[i].InstalledVersion != b.lps[i].InstalledVersion {
+					out.Upgraded = append(out.Upgraded, after[i])
+					continue
+				}
 				sk.Reason = "helper failed: " + reason
 				out.Skipped = append(out.Skipped, sk)
 			}
@@ -193,6 +299,24 @@ func applyHelperDelegations(ctx context.Context, logger *slog.Logger, skipped []
 	return out
 }
 
+// split separates the packages root allows from the ones it does not.
+func (b *helperBatch) split(allow helperpolicy.TrackedSummary) (*helperBatch, []resolver.SkippedPackage) {
+	kept := &helperBatch{manager: b.manager}
+	var refused []resolver.SkippedPackage
+	for i, pkg := range b.pkgs {
+		if !helperAllows(allow, b.manager, pkg) {
+			sk := b.skips[i]
+			sk.Reason = "helper denied: not in the root policy"
+			refused = append(refused, sk)
+			continue
+		}
+		kept.pkgs = append(kept.pkgs, pkg)
+		kept.lps = append(kept.lps, b.lps[i])
+		kept.skips = append(kept.skips, b.skips[i])
+	}
+	return kept, refused
+}
+
 func flattenBatchSkips(batches map[string]*helperBatch, order []string) []resolver.SkippedPackage {
 	var out []resolver.SkippedPackage
 	for _, mgr := range order {
@@ -211,15 +335,130 @@ func lockedFromActions(actions []resolver.UpgradeAction) map[string]genvfile.Loc
 	return out
 }
 
+// helperQueryVersion reads an installed version. Tests replace it.
+var helperQueryVersion = func(manager, pkg string) (string, error) {
+	mgr := adapter.ByName(manager)
+	if mgr == nil {
+		return "", fmt.Errorf("unknown manager %q", manager)
+	}
+	return mgr.QueryVersion(pkg)
+}
+
+// helperPendingMaxAge is how long an unanswered request is followed up. The
+// helper has long finished or failed by then.
+const helperPendingMaxAge = 24 * time.Hour
+
+// helperPending is one package from a request the helper never answered.
+type helperPending struct {
+	Lock    string    `json:"lock"`
+	ID      string    `json:"id"`
+	Manager string    `json:"manager"`
+	PkgName string    `json:"pkgName"`
+	SentAt  time.Time `json:"sentAt"`
+}
+
+func helperPendingPath() (string, error) {
+	dir, err := genvfile.DefaultDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, "updates-helper-pending.json"), nil
+}
+
+func readHelperPending() []helperPending {
+	path, err := helperPendingPath()
+	if err != nil {
+		return nil
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil
+	}
+	var out []helperPending
+	if json.Unmarshal(data, &out) != nil {
+		return nil
+	}
+	return out
+}
+
+func writeHelperPending(pending []helperPending) error {
+	path, err := helperPendingPath()
+	if err != nil {
+		return err
+	}
+	if len(pending) == 0 {
+		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		return nil
+	}
+	data, err := json.Marshal(pending)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(path, append(data, '\n'), 0o600)
+}
+
+func rememberHelperRequest(logger *slog.Logger, lockPath string, lps []genvfile.LockedPackage) {
+	if lockPath == "" {
+		return
+	}
+	pending := readHelperPending()
+	for _, lp := range lps {
+		pending = slices.DeleteFunc(pending, func(p helperPending) bool { return p.Lock == lockPath && p.ID == lp.ID })
+		pending = append(pending, helperPending{Lock: lockPath, ID: lp.ID, Manager: lp.Manager, PkgName: lp.PkgName, SentAt: time.Now().UTC()})
+	}
+	if err := writeHelperPending(pending); err != nil && logger != nil {
+		logger.Warn("updates.apply.helper_pending", slog.Any("err", err))
+	}
+}
+
+// reconcileHelperRequests finds packages an earlier, unanswered request did
+// upgrade after the worker stopped waiting. It updates the in-memory lock and
+// returns them, so this run restarts the services that watch them.
+func reconcileHelperRequests(logger *slog.Logger, lf *genvfile.LockFile, lockPath string) []genvfile.LockedPackage {
+	pending := readHelperPending()
+	if len(pending) == 0 || lf == nil {
+		return nil
+	}
+	var keep []helperPending
+	var upgraded []genvfile.LockedPackage
+	for _, p := range pending {
+		if time.Since(p.SentAt) > helperPendingMaxAge {
+			continue
+		}
+		if p.Lock != lockPath {
+			keep = append(keep, p)
+			continue
+		}
+		i := slices.IndexFunc(lf.Packages, func(lp genvfile.LockedPackage) bool {
+			return lp.ID == p.ID && lp.Manager == p.Manager && lp.PkgName == p.PkgName
+		})
+		if i < 0 {
+			continue
+		}
+		v, err := helperQueryVersion(p.Manager, p.PkgName)
+		if err != nil || v == "" || v == lf.Packages[i].InstalledVersion {
+			keep = append(keep, p)
+			continue
+		}
+		lf.Packages[i].InstalledVersion = v
+		upgraded = append(upgraded, lf.Packages[i])
+		if logger != nil {
+			logger.Info("updates.apply.helper", slog.String("id", p.ID), slog.String("manager", p.Manager), slog.String("result", "finished after the last run"))
+		}
+	}
+	if err := writeHelperPending(keep); err != nil && logger != nil {
+		logger.Warn("updates.apply.helper_pending", slog.Any("err", err))
+	}
+	return upgraded
+}
+
 func refreshHelperVersions(lps []genvfile.LockedPackage) []genvfile.LockedPackage {
 	out := make([]genvfile.LockedPackage, len(lps))
 	copy(out, lps)
 	for i := range out {
-		mgr := adapter.ByName(out[i].Manager)
-		if mgr == nil {
-			continue
-		}
-		if v, err := mgr.QueryVersion(out[i].PkgName); err == nil && v != "" {
+		if v, err := helperQueryVersion(out[i].Manager, out[i].PkgName); err == nil && v != "" {
 			out[i].InstalledVersion = v
 		}
 	}

@@ -14,19 +14,12 @@ import (
 
 func (s *Server) dispatch(ctx context.Context, peer uint32, req Request) Response {
 	resp := Response{V: ProtocolVersion, Op: req.Op}
-	if req.V != ProtocolVersion {
-		resp.Result = ResultDenied
-		resp.Reason = "unsupported protocol version"
-		_ = s.audit(peer, req.Op, resp.Result, resp.Reason, nil)
-		return resp
-	}
-
 	pol, err := s.loadPolicy()
 	if err != nil {
 		// Do not leak policy-path or validation details to unauthenticated peers.
+		// Do not audit either: without a policy the peer cannot be authenticated.
 		resp.Result = ResultDenied
 		resp.Reason = "policy unavailable"
-		_ = s.audit(peer, req.Op, resp.Result, resp.Reason, nil)
 		return resp
 	}
 	p := pol.Policy()
@@ -35,6 +28,12 @@ func (s *Server) dispatch(ctx context.Context, peer uint32, req Request) Respons
 		resp.Reason = "caller uid mismatch"
 		// Do not audit UID mismatches: the socket is world-writable, and
 		// client-controlled ops would let any local user fill the root audit log.
+		return resp
+	}
+	if req.V != ProtocolVersion {
+		resp.Result = ResultDenied
+		resp.Reason = "unsupported protocol version"
+		_ = s.audit(peer, req.Op, resp.Result, resp.Reason, nil)
 		return resp
 	}
 
@@ -52,6 +51,8 @@ func (s *Server) dispatch(ctx context.Context, peer uint32, req Request) Respons
 		return resp
 	case OpApplyTracked:
 		return s.applyTracked(ctx, peer, pol, req)
+	case OpRefreshIndex:
+		return s.refreshIndex(ctx, peer, pol, req)
 	case OpApplySystem:
 		return s.applySystem(ctx, peer, pol)
 	default:
@@ -114,7 +115,7 @@ func (s *Server) applyTracked(ctx context.Context, peer uint32, pol helperpolicy
 		return resp
 	}
 
-	return s.runMutating(ctx, peer, pol, OpApplyTracked, plans, map[string]any{
+	return s.runMutating(ctx, peer, pol, OpApplyTracked, plans, true, map[string]any{
 		"manager":  req.Manager,
 		"packages": allowed,
 	})
@@ -150,10 +151,46 @@ func (s *Server) applySystem(ctx context.Context, peer uint32, pol helperpolicy.
 		_ = s.audit(peer, OpApplySystem, resp.Result, resp.Reason, nil)
 		return resp
 	}
-	return s.runMutating(ctx, peer, pol, OpApplySystem, plans, map[string]any{"system": true})
+	return s.runMutating(ctx, peer, pol, OpApplySystem, plans, true, map[string]any{"system": true})
 }
 
-func (s *Server) runMutating(ctx context.Context, peer uint32, pol helperpolicy.Validated, op string, plans [][]string, detail map[string]any) Response {
+// refreshIndex refreshes the package index of one allowlisted manager. The argv
+// is fixed, the maintenance window applies, and no service is restarted.
+func (s *Server) refreshIndex(ctx context.Context, peer uint32, pol helperpolicy.Validated, req Request) Response {
+	resp := Response{V: ProtocolVersion, Op: OpRefreshIndex}
+	p := pol.Policy()
+	deny := func(result, reason string) Response {
+		resp.Result, resp.Reason = result, reason
+		_ = s.audit(peer, OpRefreshIndex, result, reason, map[string]any{"manager": req.Manager})
+		return resp
+	}
+	if !p.Tracked.Enabled {
+		return deny(ResultDenied, "tracked scope disabled")
+	}
+	if !slices.Contains(p.Tracked.Managers, req.Manager) {
+		return deny(ResultDenied, "manager not allowlisted")
+	}
+	if len(req.Packages) > 0 {
+		return deny(ResultDenied, "packages not accepted")
+	}
+	inWindow, err := p.WindowContains(s.cfg.Now())
+	if err != nil {
+		return deny(ResultFailed, "window: "+capReason(err.Error()))
+	}
+	if !inWindow {
+		resp.OK = true
+		return deny(ResultDeferred, "outside maintenance window")
+	}
+	plan, err := planRefresh(req.Manager)
+	if err != nil {
+		return deny(ResultDenied, capReason(err.Error()))
+	}
+	return s.runMutating(ctx, peer, pol, OpRefreshIndex, [][]string{plan}, false, map[string]any{"manager": req.Manager})
+}
+
+// runMutating runs fixed argv templates under the update lock. A failed result
+// does not mean nothing changed: an earlier command may have finished.
+func (s *Server) runMutating(ctx context.Context, peer uint32, pol helperpolicy.Validated, op string, plans [][]string, restart bool, detail map[string]any) Response {
 	resp := Response{V: ProtocolVersion, Op: op}
 
 	lock, err := s.holdUpdateLock()
@@ -193,6 +230,13 @@ func (s *Server) runMutating(ctx context.Context, peer uint32, pol helperpolicy.
 		return resp
 	}
 
+	// Record the intent first. If the audit log cannot be written, nothing runs.
+	if err := s.audit(peer, op, ResultStarted, "", detail); err != nil {
+		resp.Result = ResultFailed
+		resp.Reason = "audit: " + capReason(err.Error())
+		return resp
+	}
+
 	for _, argv := range plans {
 		if err := s.cfg.Run(ctx, argv); err != nil {
 			resp.Result = ResultFailed
@@ -202,7 +246,7 @@ func (s *Server) runMutating(ctx context.Context, peer uint32, pol helperpolicy.
 		}
 	}
 
-	if p.Restart.Mode == "services" {
+	if restart && p.Restart.Mode == "services" {
 		for _, svc := range p.Restart.Services {
 			if err := s.cfg.Restart(ctx, svc); err != nil {
 				resp.Result = ResultFailed
@@ -220,11 +264,9 @@ func (s *Server) runMutating(ctx context.Context, peer uint32, pol helperpolicy.
 		resp.Detail = b
 	}
 	if err := s.audit(peer, op, resp.Result, "", detail); err != nil {
-		resp.OK = false
-		resp.Result = ResultFailed
+		// The update is done and its start is on record. Reporting it as
+		// failed would leave the caller's lock and services out of date.
 		resp.Reason = "audit: " + capReason(err.Error())
-		resp.Detail = nil
-		return resp
 	}
 	return resp
 }

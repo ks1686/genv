@@ -1,5 +1,11 @@
 # Releasing genv
 
+The main copy is `https://gitlab.peapod.fyi/ks1686/genv`, and GitHub is its mirror. Push the
+release commit and its tag to GitLab in one command, `git push origin main vX.Y.Z`. GitLab
+limits how often it mirrors, so a tag pushed right after its commit can stay behind until the
+next push. If a tag has not reached GitHub after a few minutes, use **Update now** under
+Settings > Repository > Mirroring repositories.
+
 This repository publishes GitHub releases, a Homebrew cask, a Scoop manifest,
 and AUR packages automatically when an annotated tag is pushed. GoReleaser
 handles GitHub releases, Homebrew, and Scoop; a follow-up macOS workflow job

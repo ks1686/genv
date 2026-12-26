@@ -129,6 +129,11 @@ func updatesRunOnceBody(ctx context.Context, logger *slog.Logger, f *schema.Genv
 		}
 	}
 	filters := updatesWorkerFilters(cfg)
+	if cfg.AutoApply {
+		// Indexes that need root are refreshed by the privileged helper, when
+		// it is enabled, so the plan below sees current versions.
+		refreshIndexesViaHelper(ctx, logger, f, lf, filters)
+	}
 	planStarted := time.Now()
 	plan, err := updatesBuildPlan(upgrade.UpgradeOptions{
 		Spec:       f,
@@ -184,6 +189,8 @@ func updatesRunOnceBody(ctx context.Context, logger *slog.Logger, f *schema.Genv
 	// place. Reading them afterwards would compare each version against itself
 	// and conclude nothing changed, so nothing would ever be restarted.
 	preUpgradeVersions := lockInstalledVersions(lf)
+	// Upgrades the helper finished after an earlier run stopped waiting.
+	reconciled := reconcileHelperRequests(logger, lf, lockPath)
 
 	diagnostics := newUpdatesDiagnosticWriter(updatesDiagnosticLimit)
 	runResult := updatesRunUpgrade(ctx, upgrade.UpgradeRunOptions{Plan: plan, Lock: lf, LockPath: lockPath, Stdin: strings.NewReader(""), Stdout: io.Discard, Stderr: diagnostics, ExternalMode: externalpkg.ExecutionUnattended, Unattended: true, SourceRoot: sourceRootForSpec(file, f)})
@@ -191,8 +198,8 @@ func updatesRunOnceBody(ctx context.Context, logger *slog.Logger, f *schema.Genv
 	// privileged helper when it is installed and enabled. Root policy is
 	// still the authority; the timer never requests apply-system.
 	helperOut := applyHelperDelegations(ctx, logger, runResult.Skipped, plan.Actions, lf, lockPath)
-	if len(helperOut.Upgraded) > 0 {
-		runResult.Upgraded = append(runResult.Upgraded, helperOut.Upgraded...)
+	if late := append(reconciled, helperOut.Upgraded...); len(late) > 0 {
+		runResult.Upgraded = append(runResult.Upgraded, late...)
 		// LockMutation is held for this whole body; RunUpgrade already wrote
 		// once, so persist helper version bumps under the same guard.
 		if err := genvfile.WriteLock(lockPath, lf); err != nil {

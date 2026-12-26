@@ -21,6 +21,12 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- Privileged update helper, before its first release:
+  - Other local users can no longer use up its connections or write to its audit log.
+  - A tracked package outside the root policy is skipped and no longer blocks the allowed ones.
+  - With `autoApply`, package indexes that need root are refreshed through the helper, so new versions are found. `pacman` and `dnf` upgrades also refresh first.
+  - The caller stops waiting at its own deadline. If the helper finishes later, the next run updates the lock and restarts the services that watch the package.
+  - Packages that did change before a failure are recorded in the lock. An audit log problem after a finished upgrade no longer reports it as failed, and nothing runs if its start cannot be logged.
 - An in-place package rewrite no longer drops an `adapters` change made in the same write. Differing adapters fall through to a full remarshal.
 - Spec writes no longer HTML-escape `&`, `<`, and `>` (#244). `encoding/json` does that so a document can sit inside HTML; `genv.json` is a source file. `genv service add` also patches the services object in place, so an existing spec stays byte-identical apart from the added service and hook commands such as `>/dev/null 2>&1 &&` are not rewritten.
 - `genv apply` no longer treats a closed stdin, or a blank line when stdin is not a terminal, as a successful "no" (#245). Nothing is applied, the process exits non-zero, and the message names `--yes`. Typing `n` or pressing Enter on a terminal still aborts with exit 0.

@@ -23,8 +23,13 @@ func planTracked(manager string, packages []string) ([][]string, error) {
 	}
 	switch manager {
 	case "pacman":
+		// Refresh first: installing from a stale database can report success
+		// without installing the current version.
 		args := []string{"pacman", "-S", "--needed", "--noconfirm"}
-		return [][]string{append(args, packages...)}, nil
+		return [][]string{
+			{"pacman", "-Sy", "--noconfirm"},
+			append(args, packages...),
+		}, nil
 	case "apt":
 		install := append([]string{"apt-get", "install", "--only-upgrade", "-y"}, packages...)
 		return [][]string{
@@ -32,8 +37,22 @@ func planTracked(manager string, packages []string) ([][]string, error) {
 			install,
 		}, nil
 	case "dnf":
-		args := []string{"dnf", "upgrade", "-y"}
+		args := []string{"dnf", "upgrade", "--refresh", "-y"}
 		return [][]string{append(args, packages...)}, nil
+	default:
+		return nil, fmt.Errorf("manager %q is not privileged", manager)
+	}
+}
+
+// planRefresh returns the index refresh argv for one manager.
+func planRefresh(manager string) ([]string, error) {
+	switch manager {
+	case "pacman":
+		return []string{"pacman", "-Sy", "--noconfirm"}, nil
+	case "apt":
+		return []string{"apt-get", "update"}, nil
+	case "dnf":
+		return []string{"dnf", "makecache", "--refresh"}, nil
 	default:
 		return nil, fmt.Errorf("manager %q is not privileged", manager)
 	}
