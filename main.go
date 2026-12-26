@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"text/tabwriter"
@@ -574,6 +575,11 @@ func appendLockEntry(lockPath string, lp genvfile.LockedPackage, targetID string
 		fprintf(os.Stderr, "genv: reading lock: %v\n", err)
 		return exitIO
 	}
+	// Adding the same package again replaces its entry. One id for two different
+	// packages stays visible as two entries.
+	lf.Packages = slices.DeleteFunc(lf.Packages, func(o genvfile.LockedPackage) bool {
+		return o.ID == lp.ID && o.Manager == lp.Manager && o.PkgName == lp.PkgName
+	})
 	lf.Packages = append(lf.Packages, lp)
 	stampLockTarget(lf, targetID)
 	if err := genvfile.WriteLock(lockPath, lf); err != nil {

@@ -214,7 +214,7 @@ func updatesRunOnceBody(ctx context.Context, logger *slog.Logger, f *schema.Genv
 	// and conclude nothing changed, so nothing would ever be restarted.
 	preUpgradeVersions := lockInstalledVersions(lf)
 	// Upgrades the helper finished after an earlier run stopped waiting.
-	reconciled, settled := reconcileHelperRequests(logger, lf, lockPath, preUpgradeVersions)
+	reconciled, settled := reconcileHelperRequests(ctx, logger, lf, lockPath, preUpgradeVersions)
 
 	diagnostics := newUpdatesDiagnosticWriter(updatesDiagnosticLimit)
 	runResult := updatesRunUpgrade(ctx, upgrade.UpgradeRunOptions{Plan: plan, Lock: lf, LockPath: lockPath, Stdin: strings.NewReader(""), Stdout: io.Discard, Stderr: diagnostics, ExternalMode: externalpkg.ExecutionUnattended, Unattended: true, SourceRoot: sourceRootForSpec(file, f)})

@@ -312,18 +312,18 @@ func TestHelperDelegation_unansweredRequestIsFollowedUp(t *testing.T) {
 		t.Fatalf("%+v pending %v", out, openRequests(t, "/a.lock"))
 	}
 	settleHelperRequests(nil, "/a.lock", out.settled, out.unanswered)
-	if got, settled := reconcileHelperRequests(nil, lf, "/a.lock", nil); len(got) != 0 || len(settled) != 0 {
+	if got, settled := reconcileHelperRequests(context.Background(), nil, lf, "/a.lock", nil); len(got) != 0 || len(settled) != 0 {
 		t.Fatalf("still running: %v %v", got, settled)
 	}
 	versions["nginx"] = "2"
-	if got, settled := reconcileHelperRequests(nil, lf, "/other.lock", nil); len(got) != 0 || len(settled) != 0 {
+	if got, settled := reconcileHelperRequests(context.Background(), nil, lf, "/other.lock", nil); len(got) != 0 || len(settled) != 0 {
 		t.Fatalf("other spec: %v %v", got, settled)
 	}
 	// A crash before settling must not lose the upgrade or its restart, even
 	// when the lock was already saved.
 	for range 2 {
 		pre := lockInstalledVersions(lf)
-		got, settled := reconcileHelperRequests(nil, lf, "/a.lock", pre)
+		got, settled := reconcileHelperRequests(context.Background(), nil, lf, "/a.lock", pre)
 		if len(got) != 1 || got[0].InstalledVersion != "2" || lf.Packages[0].InstalledVersion != "2" || pre["nginx"] != "1" {
 			t.Fatalf("finished: %v pre %v", got, pre)
 		}
@@ -331,7 +331,7 @@ func TestHelperDelegation_unansweredRequestIsFollowedUp(t *testing.T) {
 			t.Fatalf("dropped before it was settled: %v", settled)
 		}
 	}
-	_, settled := reconcileHelperRequests(nil, lf, "/a.lock", nil)
+	_, settled := reconcileHelperRequests(context.Background(), nil, lf, "/a.lock", nil)
 	settleHelperRequests(nil, "/a.lock", settled, nil)
 	path, _ := helperPendingPath("/a.lock")
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
@@ -384,7 +384,7 @@ func TestReconcileHelperRequests_oldEntries(t *testing.T) {
 		if err := writeHelperPending("/a.lock", []helperPending{p}); err != nil {
 			t.Fatal(err)
 		}
-		up, settled := reconcileHelperRequests(nil, lf, "/a.lock", nil)
+		up, settled := reconcileHelperRequests(context.Background(), nil, lf, "/a.lock", nil)
 		return len(up), len(settled)
 	}
 	// A two-day timer still finds an upgrade that finished late.
@@ -623,24 +623,79 @@ func TestHelperDelegation_unsentRequestIsNotFollowedUp(t *testing.T) {
 }
 
 func TestReconcileHelperRequests_v480Journal(t *testing.T) {
-	fakeHelper(t, map[string]string{"nginx": "2"}, nil)
+	versions := map[string]string{"nginx": "2", "git": "2"}
+	fakeHelper(t, versions, nil)
 	dir, err := genvfile.DefaultDir()
 	if err != nil {
 		t.Fatal(err)
 	}
-	old := `[{"lock":"/a.lock","id":"nginx","manager":"apt","pkgName":"nginx","sentAt":"` + time.Now().UTC().Format(time.RFC3339) + `"}]`
-	if err := os.WriteFile(filepath.Join(dir, "updates-helper-pending.json"), []byte(old), 0o600); err != nil {
+	legacy := filepath.Join(dir, "updates-helper-pending.json")
+	// Old entries count too: the machine may have been off for weeks.
+	entry := func(lock, id string) string {
+		return `{"lock":"` + lock + `","id":"` + id + `","manager":"apt","pkgName":"` + id + `","sentAt":"` + time.Now().Add(-20*24*time.Hour).UTC().Format(time.RFC3339) + `"}`
+	}
+	old := "[" + entry("/a.lock", "nginx") + "," + entry("/a.lock", "git") + "," + entry("/b.lock", "nginx") + "]"
+	if err := os.WriteFile(legacy, []byte(old), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	lf, _ := aptLock("nginx")
-	if up, _ := reconcileHelperRequests(nil, lf, "/other.lock", nil); len(up) != 0 {
+	lf, _ := aptLock("nginx", "git")
+	lf.Packages[1].InstalledVersion = "" // no known earlier version: reported only
+	if up, _ := reconcileHelperRequests(context.Background(), nil, lf, "/other.lock", nil); len(up) != 0 {
 		t.Fatalf("other lock: %v", up)
 	}
-	pre := lockInstalledVersions(lf)
-	if up, _ := reconcileHelperRequests(nil, lf, "/a.lock", pre); len(up) != 1 || pre["nginx"] != "1" || lf.Packages[0].InstalledVersion != "2" {
-		t.Fatalf("%v %v", up, pre)
+	// A crash after the lock is saved must not lose the restart.
+	var settled []helperPending
+	for range 2 {
+		pre := lockInstalledVersions(lf)
+		var up []genvfile.LockedPackage
+		up, settled = reconcileHelperRequests(context.Background(), nil, lf, "/a.lock", pre)
+		if len(up) != 1 || pre["nginx"] != "1" || lf.Packages[0].InstalledVersion != "2" {
+			t.Fatalf("%v %v", up, pre)
+		}
 	}
-	if up, _ := reconcileHelperRequests(nil, lf, "/a.lock", nil); len(up) != 0 {
+	settleHelperRequests(nil, "/a.lock", settled, nil)
+	// Once settled, a later manual upgrade is not the helper's.
+	versions["nginx"] = "3"
+	if up, _ := reconcileHelperRequests(context.Background(), nil, lf, "/a.lock", nil); len(up) != 0 {
 		t.Fatalf("repeated: %v", up)
+	}
+	left, err := os.ReadFile(legacy)
+	if err != nil || strings.Contains(string(left), "/a.lock") || !strings.Contains(string(left), "/b.lock") {
+		t.Fatalf("other lock's entry: %s %v", left, err)
+	}
+}
+
+func TestHelperDelegation_ambiguousID(t *testing.T) {
+	fakeHelper(t, map[string]string{"nginx": "1", "vim": "1", "neovim": "1"}, func(req helperserve.Request) (helperserve.Response, error) {
+		if req.Op != helperserve.OpStatus {
+			t.Errorf("sent %v", req)
+		}
+		return helperStatus("apt", "vim", "neovim"), nil
+	})
+	lf, skipped := aptLock("editor")
+	lf.Packages[0].PkgName = "vim"
+	lf.Packages = append(lf.Packages, genvfile.LockedPackage{ID: "editor", Manager: "apt", PkgName: "neovim"})
+	if out := applyHelperDelegations(context.Background(), nil, skipped, nil, lf, helperRun{}); len(out.Skipped) != 1 {
+		t.Fatalf("%+v", out)
+	}
+	for i := range lf.Packages {
+		lf.Packages[i].Manager = "pacman"
+	}
+	spec := &schema.GenvFile{Packages: []schema.Package{{ID: "editor"}}}
+	if why := pacmanHold(spec, lf, output.UpgradeFilters{Skip: []string{"neovim"}}); !strings.Contains(why, "editor") {
+		t.Fatalf("hold %q", why)
+	}
+}
+
+func TestInstalledVersion_stopsWithContext(t *testing.T) {
+	orig := helperQueryVersion
+	t.Cleanup(func() { helperQueryVersion = orig })
+	release := make(chan struct{})
+	defer close(release)
+	helperQueryVersion = func(string, string) (string, error) { <-release; return "1", nil }
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	if v := installedVersion(ctx, genvfile.LockedPackage{Manager: "apt", PkgName: "nginx"}); v != "" {
+		t.Fatalf("got %q", v)
 	}
 }

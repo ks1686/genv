@@ -92,3 +92,15 @@ func TestClientCallDialErrorIsNotNoResponse(t *testing.T) {
 		t.Fatalf("err=%v", err)
 	}
 }
+
+// The helper closed the connection before it got anything.
+func TestClientCallUnwrittenRequestIsNotSent(t *testing.T) {
+	c := Client{Socket: "x", Dial: func(context.Context, string, string) (net.Conn, error) {
+		a, b := net.Pipe()
+		_ = b.Close()
+		return a, nil
+	}}
+	if _, err := c.Call(context.Background(), helperserve.Request{Op: helperserve.OpStatus}); !errors.Is(err, ErrNotSent) {
+		t.Fatalf("got %v", err)
+	}
+}

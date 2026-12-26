@@ -48,7 +48,7 @@ func addSkips(skipped, _ []resolver.SkippedPackage, _ []string) []resolver.Skipp
 func settleHelperRequests(_ *slog.Logger, _ string, _, _ []helperPending) {
 }
 
-func reconcileHelperRequests(_ *slog.Logger, _ *genvfile.LockFile, _ string, _ map[string]string) ([]genvfile.LockedPackage, []helperPending) {
+func reconcileHelperRequests(_ context.Context, _ *slog.Logger, _ *genvfile.LockFile, _ string, _ map[string]string) ([]genvfile.LockedPackage, []helperPending) {
 	return nil, nil
 }
 

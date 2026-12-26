@@ -66,7 +66,10 @@ func (c Client) Call(ctx context.Context, req helperserve.Request) (helperserve.
 	if err != nil {
 		return helperserve.Response{}, err
 	}
-	if _, err := conn.Write(append(body, '\n')); err != nil {
+	if n, err := conn.Write(append(body, '\n')); err != nil {
+		if n == 0 {
+			err = fmt.Errorf("%w: %w", ErrNotSent, err)
+		}
 		return helperserve.Response{}, err
 	}
 	line, err := bufio.NewReader(conn).ReadBytes('\n')
