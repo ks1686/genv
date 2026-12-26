@@ -2,7 +2,9 @@
 
 All notable changes to this project will be documented in this file.
 
-## Unreleased
+## v4.8.1 - 2026-12-26
+
+Patch: fixes for the opt-in privileged update helper and for restarts after a partly failed unattended run.
 
 ### Fixed
 
