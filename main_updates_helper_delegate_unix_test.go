@@ -345,7 +345,7 @@ func TestHelperDelegation_refusedRetryKeepsTheFirstRequest(t *testing.T) {
 	for _, result := range []string{helperserve.ResultDenied, helperserve.ResultDeferred} {
 		versions := map[string]string{"nginx": "1", "git": "1"}
 		answer := helperserve.Response{}
-		err := error(helperclient.ErrNoResponse)
+		err := helperclient.ErrNoResponse
 		fakeHelper(t, versions, func(req helperserve.Request) (helperserve.Response, error) {
 			if req.Op == helperserve.OpStatus {
 				return helperStatus("apt", "nginx", "git"), nil

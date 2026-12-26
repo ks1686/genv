@@ -945,12 +945,12 @@ func reconcileHelperRequests(ctx context.Context, logger *slog.Logger, lf *genvf
 			continue
 		}
 		v := installedVersion(ctx, lf.Packages[i])
-		switch {
-		case v == "":
+		switch v {
+		case "":
 			if ctx.Err() == nil && age > helperPendingAbandoned {
 				giveUp(p, "the installed version cannot be read")
 			}
-		case v == p.From:
+		case p.From:
 			if age > helperPendingMaxAge {
 				giveUp(p, "an earlier helper request did not change this package")
 			}
