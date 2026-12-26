@@ -578,7 +578,11 @@ func appendLockEntry(lockPath string, lp genvfile.LockedPackage, targetID string
 	// Adding the same package again replaces its entry. One id for two different
 	// packages stays visible as two entries.
 	lf.Packages = slices.DeleteFunc(lf.Packages, func(o genvfile.LockedPackage) bool {
-		return o.ID == lp.ID && o.Manager == lp.Manager && o.PkgName == lp.PkgName
+		same := o.ID == lp.ID && o.Manager == lp.Manager && o.PkgName == lp.PkgName
+		if same && lp.InstalledVersion == "" {
+			lp.InstalledVersion = o.InstalledVersion
+		}
+		return same
 	})
 	lf.Packages = append(lf.Packages, lp)
 	stampLockTarget(lf, targetID)

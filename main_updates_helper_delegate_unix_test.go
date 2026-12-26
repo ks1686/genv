@@ -699,3 +699,64 @@ func TestInstalledVersion_stopsWithContext(t *testing.T) {
 		t.Fatalf("got %q", v)
 	}
 }
+
+func TestReconcileHelperRequests_ambiguousIDIsKept(t *testing.T) {
+	fakeHelper(t, map[string]string{"nginx": "2"}, nil)
+	lf, _ := aptLock("nginx")
+	lf.Packages = append(lf.Packages, genvfile.LockedPackage{ID: "nginx", Manager: "apt", PkgName: "nginx-light"})
+	p := helperPending{ID: "nginx", Manager: "apt", PkgName: "nginx", From: "1", SentAt: time.Now()}
+	if err := writeHelperPending("/a.lock", []helperPending{p}); err != nil {
+		t.Fatal(err)
+	}
+	if up, settled := reconcileHelperRequests(context.Background(), nil, lf, "/a.lock", nil); len(up) != 0 || len(settled) != 0 {
+		t.Fatalf("%v %v", up, settled)
+	}
+	lf.Packages = lf.Packages[:1]
+	if up, _ := reconcileHelperRequests(context.Background(), nil, lf, "/a.lock", nil); len(up) != 1 {
+		t.Fatalf("after the repair: %v", up)
+	}
+}
+
+// The old journal cannot be rewritten: nothing may be settled yet.
+func TestReconcileHelperRequests_v480JournalStuck(t *testing.T) {
+	fakeHelper(t, map[string]string{"nginx": "2"}, nil)
+	dir, err := genvfile.DefaultDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy := filepath.Join(dir, "updates-helper-pending.json")
+	at := time.Now().UTC().Format(time.RFC3339)
+	old := `[{"lock":"/a.lock","id":"nginx","manager":"apt","pkgName":"nginx","sentAt":"` + at + `"},{"lock":"/b.lock","id":"x","manager":"apt","pkgName":"x","sentAt":"` + at + `"}]`
+	if err := os.WriteFile(legacy, []byte(old), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(legacy+".tmp", 0o700); err != nil {
+		t.Fatal(err)
+	}
+	lf, _ := aptLock("nginx")
+	if up, settled := reconcileHelperRequests(context.Background(), nil, lf, "/a.lock", nil); len(up) != 0 || len(settled) != 0 {
+		t.Fatalf("%v %v", up, settled)
+	}
+	if err := os.Remove(legacy + ".tmp"); err != nil {
+		t.Fatal(err)
+	}
+	if up, settled := reconcileHelperRequests(context.Background(), nil, lf, "/a.lock", nil); len(up) != 1 || len(settled) != 1 {
+		t.Fatalf("next run: %v %v", up, settled)
+	}
+}
+
+func TestAppendLockEntry_sameEntryKeepsItsVersion(t *testing.T) {
+	lockPath := filepath.Join(t.TempDir(), "genv.lock.json")
+	lp := genvfile.LockedPackage{ID: "nginx", Manager: "apt", PkgName: "nginx", InstalledVersion: "1"}
+	if code := appendLockEntry(lockPath, lp, "linux"); code != exitOK {
+		t.Fatal(code)
+	}
+	lp.InstalledVersion = ""
+	if code := appendLockEntry(lockPath, lp, "linux"); code != exitOK {
+		t.Fatal(code)
+	}
+	lf, err := genvfile.ReadLock(lockPath)
+	if err != nil || len(lf.Packages) != 1 || lf.Packages[0].InstalledVersion != "1" {
+		t.Fatalf("%+v %v", lf, err)
+	}
+}

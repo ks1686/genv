@@ -581,12 +581,18 @@ func (b *helperBatch) watch(ctx context.Context, lf *genvfile.LockFile) (watch [
 	return watch, before, unread
 }
 
+// helperQueryLimit is how long one version query is waited for.
+const helperQueryLimit = 10 * time.Second
+
 // installedVersion returns "" when the version cannot be read or time is up. The
 // query cannot be cancelled, so one that hangs is left to its own time limit.
 func installedVersion(ctx context.Context, lp genvfile.LockedPackage) string {
 	if ctx.Err() != nil {
 		return ""
 	}
+	// One slow package must not use up the time of the others.
+	ctx, cancel := context.WithTimeout(ctx, helperQueryLimit)
+	defer cancel()
 	query, answer := helperQueryVersion, make(chan string, 1)
 	go func() {
 		v, err := query(lp.Manager, lp.PkgName)
@@ -904,8 +910,13 @@ func reconcileHelperRequests(ctx context.Context, logger *slog.Logger, lf *genvf
 	if err == nil {
 		pending, err = importLegacyPending(logger, lf, lockPath, pending)
 	}
-	if err != nil && logger != nil {
-		logger.Warn("updates.apply.helper_pending", slog.Any("err", err))
+	if err != nil {
+		// Following entries up while the old journal still lists them would
+		// repeat their restarts later. They stay on record for the next run.
+		if logger != nil {
+			logger.Warn("updates.apply.helper_pending", slog.Any("err", err))
+		}
+		return nil, nil
 	}
 	ctx, cancel := helperCallContext(ctx)
 	defer cancel()
@@ -922,6 +933,15 @@ func reconcileHelperRequests(ctx context.Context, logger *slog.Logger, lf *genvf
 		})
 		if i < 0 {
 			settled = append(settled, p) // no longer tracked
+			continue
+		}
+		if ambiguousID(lf, p.ID) {
+			// Restarts go by id and could look at the other package.
+			if age > helperPendingAbandoned {
+				giveUp(p, "this id is in the lock file more than once")
+			} else if logger != nil {
+				logger.Warn("updates.apply.helper_pending", slog.String("id", p.ID), slog.String("reason", "kept: this id is in the lock file more than once"))
+			}
 			continue
 		}
 		v := installedVersion(ctx, lf.Packages[i])
