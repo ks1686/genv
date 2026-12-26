@@ -156,6 +156,11 @@ func trackedExternal(lp genvfile.LockedPackage, pkg schema.Package) bool {
 // manager would upgrade. External recipes are not pinned here: their
 // constraint is compared with a remote latest version, which preflight
 // refuses to fetch.
+// VersionPinned reports whether the spec holds a native package at a version.
+func VersionPinned(lp genvfile.LockedPackage, pkg schema.Package) bool {
+	return nativeVersionPinned(lp, pkg)
+}
+
 func nativeVersionPinned(lp genvfile.LockedPackage, pkg schema.Package) bool {
 	return !trackedExternal(lp, pkg) && pkg.Version != ""
 }

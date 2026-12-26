@@ -12,7 +12,11 @@ const (
 	OpPing         = "ping"
 	OpStatus       = "status"
 	OpApplyTracked = "apply-tracked"
-	OpApplySystem  = "apply-system"
+	// OpApplyPacman is a full pacman upgrade for a tracked pacman package. It has
+	// its own name so that a v4.8.0 helper, which would do a partial upgrade,
+	// refuses it.
+	OpApplyPacman = "apply-pacman"
+	OpApplySystem = "apply-system"
 	// OpRefreshIndex refreshes one allowlisted manager's package index, so the
 	// caller plans from current data. It installs nothing.
 	OpRefreshIndex = "refresh-index"

@@ -571,3 +571,12 @@ func stripKey(body, key string) string {
 	}
 	return string(out)
 }
+
+func TestRestartRejectsHelperItself(t *testing.T) {
+	for osName, name := range map[string]string{"linux": "genv-updates-helper.service", "darwin": "genv.updates-helper"} {
+		p := Policy{Restart: Restart{Mode: "services", Services: []string{name}}, restartServicesSet: true}
+		if issues := checkRestart(p, osName); len(issues) != 1 || !strings.Contains(issues[0].Message, "itself") {
+			t.Fatalf("%s: %v", osName, issues)
+		}
+	}
+}

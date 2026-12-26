@@ -247,6 +247,12 @@ func checkRestart(p Policy, osName string) []Issue {
 			seen[name] = true
 			if strings.HasPrefix(name, "-") || !re.MatchString(name) || emptyInstance(name) {
 				issues = append(issues, Issue{Field: field, Message: "invalid service name " + capToken(name)})
+				continue
+			}
+			// The helper waits for its restarts before it stops, so restarting
+			// itself would wait forever.
+			if n := strings.TrimSuffix(name, ".service"); n == "genv-updates-helper" || n == "genv.updates-helper" {
+				issues = append(issues, Issue{Field: field, Message: "the helper cannot restart itself"})
 			}
 		}
 		return issues

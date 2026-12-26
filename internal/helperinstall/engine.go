@@ -59,18 +59,10 @@ func RunInstall(ctx context.Context, cfg RunConfig) (int, Report) {
 	if afterLock != nil {
 		afterLock()
 	}
-	// Replacing the files under a running helper would leave the old program
-	// serving while status describes the new one.
-	if cfg.Supervisor != nil {
-		st, err := cfg.Supervisor.Inspect(ctx)
-		if err != nil {
-			say(cfg.err(), "genv updates helper install: %v\n", err)
-			return 4, Report{}
-		}
-		if st.Active {
-			say(cfg.err(), "genv updates helper install: the helper is running; run `genv updates helper disable` first\n")
-			return 4, Report{State: StateActive}
-		}
+	if serveLock, code := refuseRunning(ctx, cfg); code != 0 {
+		return code, Report{State: StateActive}
+	} else if serveLock != nil {
+		_ = serveLock.Release(true) // checked again after the prompt
 	}
 
 	data, err := securefs.ReadSourceFile(cfg.PolicyPath, helperpolicy.MaxPolicyBytes)
@@ -143,7 +135,16 @@ func RunInstall(ctx context.Context, cfg RunConfig) (int, Report) {
 		say(cfg.err(), "genv updates helper install: binary: %v\n", err)
 		return 2, Report{}
 	}
+	// It may have been started while the prompt was open. The serve lock keeps
+	// it from starting until the files are in place.
+	serveLock, code := refuseRunning(ctx, cfg)
+	if code != 0 {
+		return code, Report{State: StateActive}
+	}
 	rep, err := applyInstall(ctx, cfg, pol, exe, binSum, createdLockDir)
+	if serveLock != nil {
+		_ = serveLock.Release(true)
+	}
 	if err != nil {
 		say(cfg.err(), "genv updates helper install: %v\n", err)
 		if errors.Is(err, securefs.ErrHashMismatch) {
@@ -166,11 +167,62 @@ func RunInstall(ctx context.Context, cfg RunConfig) (int, Report) {
 	return 0, rep
 }
 
+// ServeLockName is the file a running helper holds locked in the runtime directory.
+const ServeLockName = "serve.lock"
+
+// refuseRunning reports an error when the helper runs. Replacing its files would
+// leave the old program serving while status describes the new one. Otherwise it
+// returns the serve lock, or nil when there is no runtime directory yet.
+func refuseRunning(ctx context.Context, cfg RunConfig) (*securefs.Lock, int) {
+	running := func() (*securefs.Lock, int) {
+		say(cfg.err(), "genv updates helper install: the helper is running; run `genv updates helper disable` first\n")
+		return nil, 4
+	}
+	if cfg.Supervisor != nil {
+		st, err := cfg.Supervisor.Inspect(ctx)
+		if err != nil {
+			say(cfg.err(), "genv updates helper install: %v\n", err)
+			return nil, 4
+		}
+		if st.Active {
+			return running()
+		}
+	}
+	l := cfg.Layout
+	dir, err := securefs.OpenDir(l.fsRoot(), l.rel(l.RuntimeDir), dirWant(cfg.TrustedUID, cfg.TrustedGID, true))
+	if os.IsNotExist(err) {
+		return nil, 0
+	}
+	if err != nil {
+		say(cfg.err(), "genv updates helper install: runtime: %v\n", err)
+		return nil, 4
+	}
+	lock, err := securefs.AcquireLock(dir, ServeLockName, cfg.TrustedUID)
+	_ = dir.Close()
+	if errors.Is(err, securefs.ErrLockHeld) {
+		return running()
+	}
+	if err != nil {
+		say(cfg.err(), "genv updates helper install: serve lock: %v\n", err)
+		return nil, 4
+	}
+	return lock, 0
+}
+
 // RunEnable activates the installed helper after a status check.
 func RunEnable(ctx context.Context, cfg RunConfig) (int, Report) {
 	if cfg.EUID != 0 {
 		say(cfg.err(), "genv updates helper enable: not root\n")
 		return 4, Report{}
+	}
+	// Not while an install is replacing the files.
+	lock, _, lockCode, err := holdLock(cfg, false)
+	if err != nil && !errors.Is(err, errLockDirAbsent) {
+		say(cfg.err(), "genv updates helper enable: %v\n", err)
+		return lockCode, Report{}
+	}
+	if lock != nil {
+		defer func() { _ = lock.Release(false) }()
 	}
 	st, code := RunStatus(ctx, cfg)
 	if code != 0 {

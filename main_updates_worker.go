@@ -95,7 +95,7 @@ func updatesRunOnceCmd(args []string) int {
 
 	done := make(chan int, 1)
 	go func() {
-		done <- updatesRunOnceBody(ctx, logger, f, cfg, *file, *lockFile, *hostFlag, *targetFlag)
+		done <- updatesRunOnceBody(ctx, logger, f, cfg, interval, *file, *lockFile, *hostFlag, *targetFlag)
 	}()
 	select {
 	case code := <-done:
@@ -124,7 +124,7 @@ func updatesRunOnceCmd(args []string) int {
 	}
 }
 
-func updatesRunOnceBody(ctx context.Context, logger *slog.Logger, f *schema.GenvFile, cfg *schema.UpdatesConfig, file, lockFile, hostFlag, targetFlag string) int {
+func updatesRunOnceBody(ctx context.Context, logger *slog.Logger, f *schema.GenvFile, cfg *schema.UpdatesConfig, interval time.Duration, file, lockFile, hostFlag, targetFlag string) int {
 	f, activeTarget, code := materializeSpecForCommand("updates", file, f, hostFlag, targetFlag)
 	if code != exitOK {
 		logger.Warn("updates.check.target", slog.Int("exit", code))
@@ -151,11 +151,11 @@ func updatesRunOnceBody(ctx context.Context, logger *slog.Logger, f *schema.Genv
 		}
 	}
 	filters := updatesWorkerFilters(cfg)
-	var helperOutdated []resolver.SkippedPackage
+	var prep helperPrep
 	if cfg.AutoApply {
 		// When the privileged helper is enabled, refresh what the plan below
 		// cannot refresh itself, so it sees current versions.
-		helperOutdated = refreshIndexesViaHelper(ctx, logger, f, lf, filters)
+		prep = refreshIndexesViaHelper(ctx, logger, f, lf, filters)
 	}
 	planStarted := time.Now()
 	plan, err := updatesBuildPlan(upgrade.UpgradeOptions{
@@ -222,13 +222,22 @@ func updatesRunOnceBody(ctx context.Context, logger *slog.Logger, f *schema.Genv
 	// privileged helper when it is installed and enabled. Root policy is
 	// still the authority. A pacman request is a full upgrade, which root has
 	// to allow with system.enabled.
-	helperOut := applyHelperDelegations(ctx, logger, addSkips(runResult.Skipped, helperOutdated, deferred), plan.Actions, lf, lockPath)
+	helperOut := applyHelperDelegations(ctx, logger, addSkips(runResult.Skipped, prep.extra, deferred), plan.Actions, lf, helperRun{lockPath: lockPath, prep: prep, resolved: settled})
+	for id, from := range helperOut.From {
+		// A reconciled package already has its older version here.
+		if !slices.ContainsFunc(reconciled, func(lp genvfile.LockedPackage) bool { return lp.ID == id }) {
+			preUpgradeVersions[id] = from
+		}
+	}
 	runResult.Upgraded = mergeUpgraded(runResult.Upgraded, reconciled, helperOut.Upgraded)
 	if len(reconciled) > 0 || helperOut.LockChanged {
 		// LockMutation is held for this whole body; RunUpgrade already wrote
 		// once, so persist helper version bumps under the same guard.
 		if err := genvfile.WriteLock(lockPath, lf); err != nil {
 			runResult.LockWriteError = err
+		} else {
+			// This wrote the complete lock, so an earlier failure is made up for.
+			runResult.LockWriteError = nil
 		}
 	}
 	runResult.Skipped = append(helperOut.Skipped, helperOut.Deferred...)
@@ -270,9 +279,16 @@ func updatesRunOnceBody(ctx context.Context, logger *slog.Logger, f *schema.Genv
 	//
 	// Another package's failure does not hold this back: Upgraded holds only
 	// packages that did change, and no later run would see them as outdated.
+	//
+	// Out of time, it may use half of what is left before the supervisor's limit.
+	finishCtx, finishCancel := ctx, context.CancelFunc(func() {})
+	if d, ok := ctx.Deadline(); ok {
+		finishCtx, finishCancel = context.WithDeadline(context.WithoutCancel(ctx), d.Add(updatesShutdownReserve(interval)/2))
+	}
+	defer finishCancel()
 	if len(runResult.Upgraded) > 0 {
 		sourceRoot := sourceRootForSpec(file, f)
-		outcomes := runRestartPhase(ctx, restartPhaseRequest{
+		outcomes := runRestartPhase(finishCtx, restartPhaseRequest{
 			Services:        f.Services,
 			Evidence:        upgradeEvidenceFromLock(preUpgradeVersions, lockPath, runResult.Upgraded),
 			LockPath:        lockPath,
@@ -299,8 +315,8 @@ func updatesRunOnceBody(ctx context.Context, logger *slog.Logger, f *schema.Genv
 
 	// The lock is saved and the restarts were attempted, so finished helper
 	// requests need no follow-up. Otherwise the next run repeats this step.
-	if runResult.LockWriteError == nil && ctx.Err() == nil {
-		settleHelperRequests(logger, append(settled, helperOut.settled...), helperOut.unanswered)
+	if runResult.LockWriteError == nil && finishCtx.Err() == nil {
+		settleHelperRequests(logger, lockPath, append(settled, helperOut.settled...), helperOut.unanswered)
 	}
 
 	logger.Info("updates.apply.completed", slog.Int("upgraded", len(runResult.Upgraded)), slog.Int("skipped", len(runResult.Skipped)), slog.Int("errors", len(runResult.Errors)), slog.Bool("auto_apply", true))

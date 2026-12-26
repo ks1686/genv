@@ -157,7 +157,7 @@ func TestAuditFailures(t *testing.T) {
 }
 
 func TestPacmanNeedsSystemScope(t *testing.T) {
-	apply := Request{V: 1, Op: OpApplyTracked, Manager: "pacman", Packages: []string{"nginx"}}
+	apply := Request{V: 1, Op: OpApplyPacman, Manager: "pacman", Packages: []string{"nginx"}}
 	for _, system := range []bool{false, true} {
 		env := newServeEnv(t)
 		writeSystemPolicy(t, env)
@@ -173,6 +173,16 @@ func TestPacmanNeedsSystemScope(t *testing.T) {
 			}
 		}
 		srv := env.start(t)
+		// Each operation refuses the other's manager, so a genv and a helper of
+		// different versions never do a partial upgrade together.
+		for _, req := range []Request{
+			{V: 1, Op: OpApplyTracked, Manager: "pacman", Packages: []string{"nginx"}},
+			{V: 1, Op: OpApplyPacman, Manager: "apt", Packages: []string{"nginx"}},
+		} {
+			if r := dialCall(t, srv.SocketPath(), req); r.Result != ResultDenied {
+				t.Fatalf("%+v: %+v", req, r)
+			}
+		}
 		r := dialCall(t, srv.SocketPath(), apply)
 		_ = srv.Close()
 		if system != (r.Result == ResultApplied) || !system && !strings.Contains(r.Reason, "partial") {

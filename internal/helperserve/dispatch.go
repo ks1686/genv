@@ -49,7 +49,7 @@ func (s *Server) dispatch(ctx context.Context, peer uint32, req Request) Respons
 		resp.Result = ResultApplied
 		resp.Detail = detail
 		return resp
-	case OpApplyTracked:
+	case OpApplyTracked, OpApplyPacman:
 		return s.applyTracked(ctx, peer, pol, req)
 	case OpRefreshIndex:
 		return s.refreshIndex(ctx, peer, pol, req)
@@ -64,7 +64,7 @@ func (s *Server) dispatch(ctx context.Context, peer uint32, req Request) Respons
 }
 
 func (s *Server) applyTracked(ctx context.Context, peer uint32, pol helperpolicy.Validated, req Request) Response {
-	resp := Response{V: ProtocolVersion, Op: OpApplyTracked}
+	resp := Response{V: ProtocolVersion, Op: req.Op}
 	p := pol.Policy()
 	if !p.Tracked.Enabled {
 		resp.Result = ResultDenied
@@ -75,6 +75,12 @@ func (s *Server) applyTracked(ctx context.Context, peer uint32, pol helperpolicy
 	if !slices.Contains(p.Tracked.Managers, req.Manager) {
 		resp.Result = ResultDenied
 		resp.Reason = "manager not allowlisted"
+		_ = s.audit(peer, req.Op, resp.Result, resp.Reason, map[string]any{"manager": req.Manager})
+		return resp
+	}
+	if (req.Op == OpApplyPacman) != (req.Manager == "pacman") {
+		resp.Result = ResultDenied
+		resp.Reason = "pacman packages use " + OpApplyPacman
 		_ = s.audit(peer, req.Op, resp.Result, resp.Reason, map[string]any{"manager": req.Manager})
 		return resp
 	}
@@ -125,7 +131,7 @@ func (s *Server) applyTracked(ctx context.Context, peer uint32, pol helperpolicy
 	if req.Manager == "pacman" {
 		detail["system"] = true // pacman -Syu upgrades everything
 	}
-	return s.runMutating(ctx, peer, pol, OpApplyTracked, plans, true, detail)
+	return s.runMutating(ctx, peer, pol, req.Op, plans, true, detail)
 }
 
 func (s *Server) applySystem(ctx context.Context, peer uint32, pol helperpolicy.Validated) Response {

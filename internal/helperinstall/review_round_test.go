@@ -16,6 +16,7 @@ import (
 	_ "unsafe"
 
 	"github.com/ks1686/genv/internal/helperpolicy"
+	"github.com/ks1686/genv/internal/securefs"
 	"golang.org/x/sys/unix"
 )
 
@@ -621,4 +622,31 @@ func TestInstallRefusesRunningHelper(t *testing.T) {
 	if got, err := os.ReadFile(bin); err != nil || string(got) != "the running helper" {
 		t.Fatal("files of a running helper were replaced")
 	}
+}
+
+// A helper started by hand, or while the prompt is open, is found by its lock.
+func TestInstallRefusesHelperWithoutSupervisor(t *testing.T) {
+	env := newEnv(t)
+	rt := env.l.Abs(env.l.RuntimeDir)
+	if err := os.MkdirAll(rt, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(rt, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	dir, err := securefs.OpenDir(env.l.fsRoot(), env.l.rel(env.l.RuntimeDir), dirWant(env.cfg.TrustedUID, env.cfg.TrustedGID, true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = dir.Close() }()
+	lock, err := securefs.AcquireLock(dir, ServeLockName, env.cfg.TrustedUID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code, _ := RunInstall(context.Background(), env.cfg); code == 0 {
+		t.Fatal("installed over a running helper")
+	}
+	_ = lock.Release(false)
+	env.reopen(t)
+	env.installOK(t)
 }

@@ -38,7 +38,7 @@ func TestApplyHelperDelegations_dialFailureLeavesElevationSkip(t *testing.T) {
 	actions := []resolver.UpgradeAction{{
 		LPs: []genvfile.LockedPackage{{ID: "curl", Manager: "apt", PkgName: "curl"}},
 	}}
-	out := applyHelperDelegations(context.Background(), nil, skipped, actions, nil, "")
+	out := applyHelperDelegations(context.Background(), nil, skipped, actions, nil, helperRun{})
 	if len(out.Upgraded) != 0 {
 		t.Fatalf("upgraded=%v", out.Upgraded)
 	}
@@ -92,7 +92,7 @@ func TestApplyHelperDelegations_applied(t *testing.T) {
 	actions := []resolver.UpgradeAction{{
 		LPs: []genvfile.LockedPackage{{ID: "curl", Manager: "apt", PkgName: "curl", InstalledVersion: "1"}},
 	}}
-	out := applyHelperDelegations(context.Background(), nil, skipped, actions, lf, lockPath)
+	out := applyHelperDelegations(context.Background(), nil, skipped, actions, lf, helperRun{lockPath: lockPath})
 	if saw.Op != helperserve.OpApplyTracked || saw.Manager != "apt" || len(saw.Packages) != 1 || saw.Packages[0] != "curl" {
 		t.Fatalf("request=%+v", saw)
 	}
@@ -108,6 +108,9 @@ func TestApplyHelperDelegations_applied(t *testing.T) {
 }
 
 func TestApplyHelperDelegations_deferredAndDenied(t *testing.T) {
+	origQuery := helperQueryVersion
+	helperQueryVersion = func(string, string) (string, error) { return "1", nil }
+	t.Cleanup(func() { helperQueryVersion = origQuery })
 	dir := t.TempDir()
 	sock := filepath.Join(dir, "sock")
 	if err := os.WriteFile(sock, nil, 0o600); err != nil {
@@ -118,19 +121,19 @@ func TestApplyHelperDelegations_deferredAndDenied(t *testing.T) {
 	t.Cleanup(func() { helperSocketPath, helperCall = origPath, origCall })
 
 	actions := []resolver.UpgradeAction{{
-		LPs: []genvfile.LockedPackage{{ID: "git", Manager: "pacman", PkgName: "git"}},
+		LPs: []genvfile.LockedPackage{{ID: "git", Manager: "apt", PkgName: "git"}},
 	}}
 	skipped := []resolver.SkippedPackage{{
-		ID: "git", Manager: "pacman", Reason: resolver.UnattendedElevationReason,
+		ID: "git", Manager: "apt", Reason: resolver.UnattendedElevationReason,
 	}}
 
 	helperCall = func(_ context.Context, _ string, req helperserve.Request) (helperserve.Response, error) {
 		if req.Op == helperserve.OpStatus {
-			return helperStatus("pacman", "git"), nil
+			return helperStatus("apt", "git"), nil
 		}
 		return helperserve.Response{Result: helperserve.ResultDeferred, Reason: "outside maintenance window", OK: true}, nil
 	}
-	out := applyHelperDelegations(context.Background(), nil, skipped, actions, nil, "")
+	out := applyHelperDelegations(context.Background(), nil, skipped, actions, nil, helperRun{})
 	if len(out.Deferred) != 1 || !strings.Contains(out.Deferred[0].Reason, "outside") {
 		t.Fatalf("deferred=%v", out.Deferred)
 	}
@@ -140,11 +143,11 @@ func TestApplyHelperDelegations_deferredAndDenied(t *testing.T) {
 
 	helperCall = func(_ context.Context, _ string, req helperserve.Request) (helperserve.Response, error) {
 		if req.Op == helperserve.OpStatus {
-			return helperStatus("pacman", "git"), nil
+			return helperStatus("apt", "git"), nil
 		}
 		return helperserve.Response{Result: helperserve.ResultDenied, Reason: "package not allowlisted"}, nil
 	}
-	out = applyHelperDelegations(context.Background(), nil, skipped, actions, nil, "")
+	out = applyHelperDelegations(context.Background(), nil, skipped, actions, nil, helperRun{})
 	if len(out.Upgraded) != 0 {
 		t.Fatalf("denied must not upgrade: %v", out.Upgraded)
 	}
@@ -163,7 +166,7 @@ func TestApplyHelperDelegations_ignoresNonHelperManagers(t *testing.T) {
 	skipped := []resolver.SkippedPackage{{
 		ID: "docker", Manager: "winget", Reason: resolver.UnattendedElevationReason,
 	}}
-	out := applyHelperDelegations(context.Background(), nil, skipped, nil, nil, "")
+	out := applyHelperDelegations(context.Background(), nil, skipped, nil, nil, helperRun{})
 	if len(out.Skipped) != 1 || out.Skipped[0].Manager != "winget" {
 		t.Fatalf("%v", out.Skipped)
 	}
@@ -188,7 +191,7 @@ func TestApplyHelperDelegations_unreachableKeepsSkip(t *testing.T) {
 	actions := []resolver.UpgradeAction{{
 		LPs: []genvfile.LockedPackage{{ID: "curl", Manager: "dnf", PkgName: "curl"}},
 	}}
-	out := applyHelperDelegations(context.Background(), nil, skipped, actions, nil, "")
+	out := applyHelperDelegations(context.Background(), nil, skipped, actions, nil, helperRun{})
 	if len(out.Upgraded) != 0 || len(out.Skipped) != 1 {
 		t.Fatalf("%+v", out)
 	}
@@ -251,7 +254,7 @@ func TestHelperDelegation_unlistedPackageDoesNotBlockTheRest(t *testing.T) {
 		return helperserve.Response{OK: true, Result: helperserve.ResultApplied}, nil
 	})
 	lf, skipped := aptLock("git", "nginx")
-	out := applyHelperDelegations(context.Background(), nil, skipped, nil, lf, "")
+	out := applyHelperDelegations(context.Background(), nil, skipped, nil, lf, helperRun{})
 	if len(sent) != 1 || sent[0] != "nginx" {
 		t.Fatalf("sent %v", sent)
 	}
@@ -273,7 +276,7 @@ func TestHelperDelegation_failureKeepsConfirmedUpgrades(t *testing.T) {
 		return helperserve.Response{Result: helperserve.ResultFailed, Reason: "restart: failed"}, nil
 	})
 	lf, skipped := aptLock("nginx", "git")
-	out := applyHelperDelegations(context.Background(), nil, skipped, nil, lf, "")
+	out := applyHelperDelegations(context.Background(), nil, skipped, nil, lf, helperRun{})
 	if len(out.Errors) != 1 || len(out.Upgraded) != 1 || out.Upgraded[0].ID != "nginx" {
 		t.Fatalf("%+v", out)
 	}
@@ -285,6 +288,16 @@ func TestHelperDelegation_failureKeepsConfirmedUpgrades(t *testing.T) {
 	}
 }
 
+// openRequests reads the journal of a lock file.
+func openRequests(t *testing.T, lockPath string) []helperPending {
+	t.Helper()
+	p, err := readHelperPending(lockPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
 func TestHelperDelegation_unansweredRequestIsFollowedUp(t *testing.T) {
 	versions := map[string]string{"nginx": "1"}
 	fakeHelper(t, versions, func(req helperserve.Request) (helperserve.Response, error) {
@@ -294,10 +307,11 @@ func TestHelperDelegation_unansweredRequestIsFollowedUp(t *testing.T) {
 		return helperserve.Response{}, helperclient.ErrNoResponse
 	})
 	lf, skipped := aptLock("nginx")
-	out := applyHelperDelegations(context.Background(), nil, skipped, nil, lf, "/a.lock")
-	if len(out.Upgraded) != 0 || len(out.Skipped) != 1 || len(readHelperPending()) != 1 {
-		t.Fatalf("%+v pending %v", out, readHelperPending())
+	out := applyHelperDelegations(context.Background(), nil, skipped, nil, lf, helperRun{lockPath: "/a.lock"})
+	if len(out.Upgraded) != 0 || len(out.Skipped) != 1 || len(openRequests(t, "/a.lock")) != 1 {
+		t.Fatalf("%+v pending %v", out, openRequests(t, "/a.lock"))
 	}
+	settleHelperRequests(nil, "/a.lock", out.settled, out.unanswered)
 	if got, settled := reconcileHelperRequests(nil, lf, "/a.lock", nil); len(got) != 0 || len(settled) != 0 {
 		t.Fatalf("still running: %v %v", got, settled)
 	}
@@ -313,15 +327,51 @@ func TestHelperDelegation_unansweredRequestIsFollowedUp(t *testing.T) {
 		if len(got) != 1 || got[0].InstalledVersion != "2" || lf.Packages[0].InstalledVersion != "2" || pre["nginx"] != "1" {
 			t.Fatalf("finished: %v pre %v", got, pre)
 		}
-		if len(settled) != 1 || len(readHelperPending()) != 1 {
+		if len(settled) != 1 || len(openRequests(t, "/a.lock")) != 1 {
 			t.Fatalf("dropped before it was settled: %v", settled)
 		}
 	}
 	_, settled := reconcileHelperRequests(nil, lf, "/a.lock", nil)
-	settleHelperRequests(nil, settled, nil)
-	path, _ := helperPendingPath()
+	settleHelperRequests(nil, "/a.lock", settled, nil)
+	path, _ := helperPendingPath("/a.lock")
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
 		t.Fatalf("pending file left behind: %v", err)
+	}
+}
+
+// The first request is still running. The next run asks again and is refused,
+// which must not drop the first one.
+func TestHelperDelegation_refusedRetryKeepsTheFirstRequest(t *testing.T) {
+	for _, result := range []string{helperserve.ResultDenied, helperserve.ResultDeferred} {
+		versions := map[string]string{"nginx": "1", "git": "1"}
+		answer := helperserve.Response{}
+		err := error(helperclient.ErrNoResponse)
+		fakeHelper(t, versions, func(req helperserve.Request) (helperserve.Response, error) {
+			if req.Op == helperserve.OpStatus {
+				return helperStatus("apt", "nginx", "git"), nil
+			}
+			return answer, err
+		})
+		lf, skipped := aptLock("nginx", "git")
+		delegate := func(skipped []resolver.SkippedPackage) helperDelegateResult {
+			out := applyHelperDelegations(context.Background(), nil, skipped, nil, lf, helperRun{lockPath: "/a.lock"})
+			settleHelperRequests(nil, "/a.lock", out.settled, out.unanswered)
+			return out
+		}
+		delegate(skipped[:1])
+		first := openRequests(t, "/a.lock")
+		answer, err = helperserve.Response{Result: result, Reason: "update lock held"}, nil
+		delegate(skipped)
+		if p := openRequests(t, "/a.lock"); len(p) != 1 || p[0] != first[0] {
+			t.Fatalf("%s: %v, want %v", result, p, first)
+		}
+		// The first request finished before a third one was answered.
+		versions["nginx"] = "2"
+		answer = helperserve.Response{OK: true, Result: helperserve.ResultApplied}
+		out := delegate(skipped)
+		if len(out.Upgraded) != 1 || out.From["nginx"] != "1" || len(openRequests(t, "/a.lock")) != 0 {
+			t.Fatalf("%s: %+v", result, out)
+		}
 	}
 }
 
@@ -329,58 +379,83 @@ func TestReconcileHelperRequests_oldEntries(t *testing.T) {
 	versions := map[string]string{"nginx": "3"}
 	fakeHelper(t, versions, nil)
 	lf, _ := aptLock("nginx")
-	entry := func(age time.Duration, lock string) helperPending {
-		return helperPending{Lock: lock, ID: "nginx", Manager: "apt", PkgName: "nginx", From: "1", SentAt: time.Now().Add(-age)}
-	}
-	reconcile := func(p helperPending) (int, int) {
-		if err := writeHelperPending([]helperPending{p}); err != nil {
+	reconcile := func(age time.Duration) (int, int) {
+		p := helperPending{ID: "nginx", Manager: "apt", PkgName: "nginx", From: "1", SentAt: time.Now().Add(-age)}
+		if err := writeHelperPending("/a.lock", []helperPending{p}); err != nil {
 			t.Fatal(err)
 		}
 		up, settled := reconcileHelperRequests(nil, lf, "/a.lock", nil)
 		return len(up), len(settled)
 	}
 	// A two-day timer still finds an upgrade that finished late.
-	if up, settled := reconcile(entry(48*time.Hour, "/a.lock")); up != 1 || settled != 1 {
+	if up, settled := reconcile(48 * time.Hour); up != 1 || settled != 1 {
 		t.Fatalf("late upgrade: %d %d", up, settled)
 	}
 	versions["nginx"] = "1"
-	if up, settled := reconcile(entry(time.Hour, "/a.lock")); up != 0 || settled != 0 {
+	if up, settled := reconcile(time.Hour); up != 0 || settled != 0 {
 		t.Fatalf("may still be running: %d %d", up, settled)
 	}
-	if up, settled := reconcile(entry(48*time.Hour, "/a.lock")); up != 0 || settled != 1 {
+	if up, settled := reconcile(48 * time.Hour); up != 0 || settled != 1 {
 		t.Fatalf("never happened: %d %d", up, settled)
 	}
 	versions["nginx"] = ""
-	if up, settled := reconcile(entry(48*time.Hour, "/a.lock")); up != 0 || settled != 0 {
+	if up, settled := reconcile(48 * time.Hour); up != 0 || settled != 0 {
 		t.Fatalf("version unreadable: %d %d", up, settled)
 	}
-	if _, settled := reconcile(entry(2*helperPendingAbandoned, "/gone.lock")); settled != 1 {
+	if _, settled := reconcile(2 * helperPendingAbandoned); settled != 1 {
 		t.Fatal("abandoned entry kept")
 	}
 }
 
+func TestHelperPending_damagedJournal(t *testing.T) {
+	fakeHelper(t, map[string]string{"nginx": "1"}, func(req helperserve.Request) (helperserve.Response, error) {
+		if req.Op != helperserve.OpStatus {
+			t.Error("sent a request that could not be recorded")
+		}
+		return helperStatus("apt", "nginx"), nil
+	})
+	path, _ := helperPendingPath("/a.lock")
+	if err := os.WriteFile(path, []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	lf, skipped := aptLock("nginx")
+	if out := applyHelperDelegations(context.Background(), nil, skipped, nil, lf, helperRun{lockPath: "/a.lock"}); len(out.Errors) != 1 {
+		t.Fatalf("%+v", out)
+	}
+	if _, err := os.Stat(path + ".damaged"); err != nil {
+		t.Fatal(err)
+	}
+	if len(openRequests(t, "/a.lock")) != 0 {
+		t.Fatal("the next run is still blocked")
+	}
+}
+
 func TestHelperDelegation_requestIsRecordedBeforeItIsSent(t *testing.T) {
-	versions := map[string]string{"nginx": "1", "git": "1", "curl": "1"}
+	versions := map[string]string{"nginx": "1", "git": "1", "curl": "1", "vim": ""}
 	var recorded int
 	fakeHelper(t, versions, func(req helperserve.Request) (helperserve.Response, error) {
 		if req.Op == helperserve.OpStatus {
-			return helperStatus("apt", "nginx", "git", "curl"), nil
+			return helperStatus("apt", "nginx", "git", "curl", "vim"), nil
 		}
-		recorded = len(readHelperPending())
+		if len(req.Packages) != 3 { // vim has no readable version
+			t.Errorf("sent %v", req.Packages)
+		}
+		recorded = len(openRequests(t, "/a.lock"))
 		versions["nginx"], versions["curl"] = "2", "" // curl cannot be read
 		return helperserve.Response{OK: true, Result: helperserve.ResultApplied}, nil
 	})
-	lf, skipped := aptLock("nginx", "git", "curl")
-	out := applyHelperDelegations(context.Background(), nil, skipped, nil, lf, "/a.lock")
+	lf, skipped := aptLock("nginx", "git", "curl", "vim")
+	lf.Packages[0].InstalledVersion = "" // an old lock without versions
+	out := applyHelperDelegations(context.Background(), nil, skipped, nil, lf, helperRun{lockPath: "/a.lock"})
 	if recorded != 3 {
 		t.Fatalf("recorded %d before sending", recorded)
 	}
 	// Only a changed version counts as an upgrade.
-	if len(out.Upgraded) != 1 || out.Upgraded[0].ID != "nginx" || len(out.Skipped) != 2 {
+	if len(out.Upgraded) != 1 || out.Upgraded[0].ID != "nginx" || out.From["nginx"] != "1" || len(out.Skipped) != 3 {
 		t.Fatalf("%+v", out)
 	}
-	settleHelperRequests(nil, out.settled, out.unanswered)
-	if p := readHelperPending(); len(p) != 1 || p[0].ID != "curl" {
+	settleHelperRequests(nil, "/a.lock", out.settled, out.unanswered)
+	if p := openRequests(t, "/a.lock"); len(p) != 1 || p[0].ID != "curl" {
 		t.Fatalf("pending %v", p)
 	}
 }
@@ -397,7 +472,7 @@ func TestHelperDelegation_sharedPackageName(t *testing.T) {
 	})
 	lf, skipped := aptLock("nginx", "web")
 	lf.Packages[1].PkgName = "nginx"
-	out := applyHelperDelegations(context.Background(), nil, skipped, nil, lf, "")
+	out := applyHelperDelegations(context.Background(), nil, skipped, nil, lf, helperRun{})
 	if len(sent) != 1 || len(out.Upgraded) != 2 {
 		t.Fatalf("sent %v upgraded %v", sent, out.Upgraded)
 	}
@@ -427,7 +502,7 @@ func TestHelperDelegation_pacman(t *testing.T) {
 		if name != "checkupdates" {
 			t.Errorf("ran %s", name)
 		}
-		return []byte("glibc 1 -> 2\nnginx 1 -> 2\n"), nil
+		return []byte("glibc 1 -> 2\nnginx 1 -> 2\nyay-pkg 1 -> 2\n"), nil
 	}
 	lf := &genvfile.LockFile{SchemaVersion: "8", Packages: []genvfile.LockedPackage{
 		{ID: "nginx", Manager: "pacman", PkgName: "nginx", InstalledVersion: "1"},
@@ -436,37 +511,65 @@ func TestHelperDelegation_pacman(t *testing.T) {
 	}}
 	spec := &schema.GenvFile{Packages: []schema.Package{{ID: "nginx"}, {ID: "yay-pkg"}, {ID: "git"}}}
 
-	if extra := refreshIndexesViaHelper(context.Background(), nil, spec, lf, output.UpgradeFilters{}); len(extra) != 0 {
-		t.Fatalf("system scope is off: %v", extra)
+	if prep := refreshIndexesViaHelper(context.Background(), nil, spec, lf, output.UpgradeFilters{}); len(prep.extra) != 0 {
+		t.Fatalf("system scope is off: %v", prep)
 	}
 	skip := []resolver.SkippedPackage{{ID: "nginx", Manager: "pacman", Reason: resolver.UnattendedElevationReason}}
-	out := applyHelperDelegations(context.Background(), nil, skip, nil, lf, "")
+	out := applyHelperDelegations(context.Background(), nil, skip, nil, lf, helperRun{})
 	if calls != 0 || len(out.Skipped) != 1 || !strings.Contains(out.Skipped[0].Reason, "partial upgrades") {
 		t.Fatalf("calls %d %+v", calls, out)
 	}
 
 	system = true
-	extra := refreshIndexesViaHelper(context.Background(), nil, spec, lf, output.UpgradeFilters{})
-	if len(extra) != 1 || extra[0].ID != "nginx" {
-		t.Fatalf("extra %v", extra)
+	prep := refreshIndexesViaHelper(context.Background(), nil, spec, lf, output.UpgradeFilters{})
+	extra := prep.extra
+	if len(extra) != 1 || extra[0].ID != "nginx" || !prep.pacmanChecked || prep.pacmanHold != "" {
+		t.Fatalf("prep %+v", prep)
 	}
 	if got := addSkips(nil, extra, []string{"nginx"}); len(got) != 0 {
 		t.Fatalf("deferred package sent anyway: %v", got)
 	}
-	out = applyHelperDelegations(context.Background(), nil, addSkips(nil, extra, nil), nil, lf, "")
+	if out := applyHelperDelegations(context.Background(), nil, extra, nil, lf, helperRun{}); calls != 0 || len(out.Deferred) != 1 {
+		t.Fatalf("full upgrade without a check: calls %d %+v", calls, out)
+	}
+	// A full upgrade would also change packages the spec holds back.
+	yay := "yay-pkg"
+	pinned := &schema.GenvFile{Packages: []schema.Package{{ID: "nginx"}, {ID: yay, Version: "1"}, {ID: "git"}}}
+	watched := &schema.GenvFile{Packages: spec.Packages, Services: map[string]schema.Service{"api": {
+		Start: []string{"true"}, Watch: []string{yay}, RestartPolicy: "ifRunning", HealthCheck: &schema.HealthCheck{Command: []string{"true"}},
+	}}}
+	for name, c := range map[string]struct {
+		spec    *schema.GenvFile
+		filters output.UpgradeFilters
+	}{
+		"pinned":   {pinned, output.UpgradeFilters{}},
+		"skipped":  {spec, output.UpgradeFilters{Skip: []string{yay}}},
+		"watching": {watched, output.UpgradeFilters{}},
+	} {
+		held := refreshIndexesViaHelper(context.Background(), nil, c.spec, lf, c.filters)
+		if !strings.Contains(held.pacmanHold, yay) {
+			t.Fatalf("%s: hold %q", name, held.pacmanHold)
+		}
+		if out := applyHelperDelegations(context.Background(), nil, extra, nil, lf, helperRun{prep: held}); calls != 0 || len(out.Deferred) != 1 {
+			t.Fatalf("%s: calls %d %+v", name, calls, out)
+		}
+	}
+	out = applyHelperDelegations(context.Background(), nil, addSkips(nil, extra, nil), nil, lf, helperRun{prep: prep})
 	if calls != 1 || len(out.Upgraded) != 2 || lf.Packages[1].InstalledVersion != "2" {
 		t.Fatalf("calls %d %+v", calls, out)
 	}
 }
 
 func TestHelperCallContext(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 255*time.Second)
-	defer cancel()
-	call, stop := helperCallContext(ctx)
-	defer stop()
-	d, _ := call.Deadline()
-	if left := time.Until(d); left > 196*time.Second || left < 190*time.Second {
-		t.Fatalf("left %s", left)
+	for budget, want := range map[time.Duration]time.Duration{255 * time.Second: 195 * time.Second, 90 * time.Second: 60 * time.Second} {
+		ctx, cancel := context.WithTimeout(context.Background(), budget)
+		call, stop := helperCallContext(ctx)
+		d, _ := call.Deadline()
+		if left := time.Until(d); left > want+time.Second || left < want-5*time.Second {
+			t.Errorf("%s: left %s, want %s", budget, left, want)
+		}
+		stop()
+		cancel()
 	}
 }
 

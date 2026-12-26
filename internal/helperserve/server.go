@@ -31,7 +31,7 @@ const (
 	maxUntrustedConns     = 4
 	untrustedReadDeadline = 2 * time.Second
 	updateLockName        = "update.lock"
-	serveLockName         = "serve.lock"
+	serveLockName         = helperinstall.ServeLockName
 	socketMode            = 0o666
 	readDeadline          = 60 * time.Second
 	writeDeadline         = 30 * time.Second
