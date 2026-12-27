@@ -26,6 +26,9 @@ type Layout struct {
 	// Uninstall removes a directory only when it is listed there and empty.
 	CreatedFile string
 	AuditLog    string
+	// StderrLog is where launchd writes the helper's stderr. Empty on linux,
+	// where the journal has it.
+	StderrLog string
 }
 
 // LayoutFor returns the production layout for linux or darwin.
@@ -65,6 +68,7 @@ func LayoutFor(goos string) (Layout, error) {
 			LockFile:    "/Library/Application Support/genv/updates-helper.lock",
 			CreatedFile: "created-dirs",
 			AuditLog:    "/var/log/genv/updates-helper.jsonl",
+			StderrLog:   "/var/log/genv/updates-helper.stderr.log",
 		}, nil
 	default:
 		return Layout{}, fmt.Errorf("helper install is not supported on %s", goos)

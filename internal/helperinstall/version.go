@@ -3,6 +3,9 @@ package helperinstall
 import (
 	"bytes"
 	"debug/buildinfo"
+	"io"
+	"math"
+	"regexp"
 	"strconv"
 	"strings"
 )
@@ -36,6 +39,44 @@ func ldflagVersion(flags string) string {
 		rest = rest[:cut]
 	}
 	return strings.Trim(rest, `"'`)
+}
+
+// pseudoVersion matches the version Go derives from a commit. Release builds use
+// -trimpath, which leaves the real version out of the build information.
+var pseudoVersion = regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+-(?:[0-9A-Za-z.]+\.)?([0-9]{14})-[0-9a-f]{12}(?:\+dirty)?$`)
+
+// compareBinary compares an installed helper with the running genv: the same
+// bytes are the same version, and two release builds are ordered by commit time.
+func compareBinary(installed []byte, cfg RunConfig) (version, relation string, matches bool) {
+	version = readVersion(installed)
+	var running []byte
+	if cfg.OpenExe != nil {
+		if f, err := cfg.OpenExe(); err == nil {
+			// Read without moving the offset: install may be reading the same file.
+			if running, err = io.ReadAll(io.NewSectionReader(f, 0, math.MaxInt64)); err != nil {
+				running = nil
+			}
+		}
+	}
+	if len(running) > 0 {
+		if bytes.Equal(installed, running) {
+			if cfg.RunningVersion != "" {
+				version = cfg.RunningVersion
+			}
+			return version, "same", true
+		}
+		a, b := pseudoVersion.FindStringSubmatch(version), pseudoVersion.FindStringSubmatch(readVersion(running))
+		if a != nil && b != nil {
+			switch {
+			case a[1] < b[1]:
+				return version, "upgrade", false
+			case a[1] > b[1]:
+				return version, "downgrade", false
+			}
+			return version, "differs", false
+		}
+	}
+	return version, versionRelation(version, cfg.RunningVersion), false
 }
 
 // versionRelation compares an installed helper with the running genv.
