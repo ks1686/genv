@@ -137,13 +137,20 @@ func (Pacman) ListOutdated(pkgNames []string) (map[string]string, error) {
 // versions than the installed ones, for example after a failed full upgrade.
 // Installing a package then is a partial upgrade.
 func SystemBehindDatabase() (bool, error) {
-	lines, err := runPacmanQuOutput("pacman", "-Qu")
-	for _, line := range lines {
-		if !strings.HasSuffix(line, "[ignored]") {
-			return true, err
+	out, err := runProbe("pacman", "-Qu")
+	if err != nil {
+		// Exit code 1 means "nothing", but also "the database cannot be read".
+		var exitErr *exec.ExitError
+		if !errors.As(err, &exitErr) || exitErr.ExitCode() != 1 || len(out) > 0 || len(exitErr.Stderr) > 0 {
+			return false, err
 		}
 	}
-	return false, err
+	for _, line := range trimmedNonEmptyLines(string(out)) {
+		if !strings.HasSuffix(line, "[ignored]") {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // HasCheckupdates reports whether pacman-contrib's checkupdates is installed.
@@ -168,6 +175,7 @@ var checkupdatesCache struct {
 	path string
 	at   time.Time
 	out  map[string]string
+	err  error
 }
 
 // Checkupdates lists newer repository versions by package name. The answer is
@@ -181,14 +189,17 @@ func Checkupdates(ctx context.Context) (map[string]string, error) {
 	c.Lock()
 	defer c.Unlock()
 	if c.path == path && time.Since(c.at) < time.Minute {
-		return maps.Clone(c.out), nil
+		return maps.Clone(c.out), c.err
 	}
 	out, err := runProbeContext(ctx, "checkupdates")
 	var exitErr *exec.ExitError
 	if err != nil && (!errors.As(err, &exitErr) || exitErr.ExitCode() != 2) { // 2: nothing to update
+		// Kept too: asking a slow mirror again could use up the timer's time.
+		c.path, c.at, c.out, c.err = path, time.Now(), nil, err
 		return nil, err
 	}
-	c.path, c.at, c.out = path, time.Now(), parsePacmanQuLines(trimmedNonEmptyLines(string(out)))
+	c.path, c.at, c.err = path, time.Now(), nil
+	c.out = parsePacmanQuLines(trimmedNonEmptyLines(string(out)))
 	return maps.Clone(c.out), nil
 }
 

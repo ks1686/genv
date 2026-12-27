@@ -637,3 +637,15 @@ func TestRunUpgrade_archReportsOtherTrackedPackages(t *testing.T) {
 		t.Fatalf("%+v %+v", got, lock.Packages)
 	}
 }
+
+func TestRecordSystemUpgrade(t *testing.T) {
+	testutil.InstallFakeBinary(t, "pacman", `printf "nginx 2\\n"`)
+	lock := &genvfile.LockFile{Packages: []genvfile.LockedPackage{{ID: "nginx", Manager: "pacman", PkgName: "nginx", InstalledVersion: "1"}}}
+	var result UpgradeRunResult
+	for range 2 {
+		RecordSystemUpgrade(lock, "", &result)
+		if len(result.Upgraded) != 1 || lock.Packages[0].InstalledVersion != "2" {
+			t.Fatalf("%+v %+v", result, lock.Packages)
+		}
+	}
+}

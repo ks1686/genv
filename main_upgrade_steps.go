@@ -76,6 +76,18 @@ func extraJSONHasCommands(steps []output.UpgradeStep) bool {
 	return false
 }
 
+// upgradesArch reports whether a step upgrades every package on Arch.
+func upgradesArch(steps []output.UpgradeStep) bool {
+	for _, s := range steps {
+		for _, cmd := range s.Commands {
+			if resolver.FullSystemUpgrade(strings.Fields(cmd)) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func printExtraUpgradePlan(w io.Writer, outcomes []upgrade.Outcome) {
 	for _, o := range outcomes {
 		if o.Status == upgrade.StatusSkipped {

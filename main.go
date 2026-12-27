@@ -4781,6 +4781,9 @@ func upgradeCmd(args []string) int {
 	}
 
 	extraResult := applyExtraUpgrade(ctx, runnerEnv, os.Stdin, os.Stdout, os.Stderr)
+	if upgradesArch(jsonUpgradeSteps(extraResult)) {
+		upgrade.RecordSystemUpgrade(lf, lockPath, &runResult)
+	}
 	for _, err := range extraStepErrors(extraResult) {
 		fprintf(os.Stderr, "genv upgrade: %v\n", err)
 		exitCode = exitLogic
@@ -5170,6 +5173,9 @@ func upgradeJSON(dryRun, yes bool, hostName, specFile, lockPath string, hookTime
 	appliedSteps := extras.steps
 	if extras.apply != nil && extraJSONHasCommands(extras.steps) {
 		appliedSteps = extras.apply(ctx)
+		if upgradesArch(appliedSteps) {
+			upgrade.RecordSystemUpgrade(lf, lockPath, &runResult)
+		}
 		errs = append(errs, extraJSONErrorStrings(appliedSteps)...)
 	}
 

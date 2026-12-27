@@ -309,4 +309,8 @@ func TestSystemBehindDatabase(t *testing.T) {
 			t.Errorf("%s: %v %v", script, got, err)
 		}
 	}
+	installFakeBinary(t, "pacman", `echo "error: database 'core' is not valid" >&2; exit 1`)
+	if _, err := SystemBehindDatabase(); err == nil {
+		t.Error("an unreadable database looked up to date")
+	}
 }

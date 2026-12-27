@@ -190,19 +190,41 @@ func RunUpgrade(ctx context.Context, opts UpgradeRunOptions) UpgradeRunResult {
 	return result
 }
 
+// RecordSystemUpgrade adds what the pacman -Syu of the system step changed to
+// result and the lock file. The tracked plan may have been empty.
+func RecordSystemUpgrade(lf *genvfile.LockFile, lockPath string, result *UpgradeRunResult) {
+	more := archChanges(lf, result.Upgraded)
+	if len(more) == 0 {
+		return
+	}
+	result.Upgraded = append(result.Upgraded, more...)
+	applyUpgradedVersions(lf, more)
+	if lockPath != "" {
+		if err := genvfile.WriteLock(lockPath, lf); err != nil {
+			result.LockWriteError = fmt.Errorf("writing lock: %w", err)
+		}
+	}
+}
+
 // alsoUpgraded returns tracked Arch packages that a full system upgrade changed
 // although the plan did not name them, so that their services are restarted too.
-func alsoUpgraded(opts UpgradeRunOptions, upgraded []genvfile.LockedPackage) (more []genvfile.LockedPackage) {
+func alsoUpgraded(opts UpgradeRunOptions, upgraded []genvfile.LockedPackage) []genvfile.LockedPackage {
 	if opts.Unattended || opts.Lock == nil || !slices.ContainsFunc(opts.Plan.Actions, func(a resolver.UpgradeAction) bool {
 		return len(a.Before) > 0 || resolver.FullSystemUpgrade(a.Cmd)
 	}) {
 		return nil
 	}
+	return archChanges(opts.Lock, upgraded)
+}
+
+// archChanges returns the tracked Arch packages, other than those in upgraded,
+// whose installed version is not the recorded one.
+func archChanges(lf *genvfile.LockFile, upgraded []genvfile.LockedPackage) (more []genvfile.LockedPackage) {
 	versions, err := resolver.CallTimed(adapter.Pacman{}.ListInstalledVersions, resolver.DefaultLiveListTimeout)
 	if err != nil {
 		return nil
 	}
-	for _, lp := range opts.Lock.Packages {
+	for _, lp := range lf.Packages {
 		if _, arch := adapter.ByName(lp.Manager).(adapter.FullSyncUpgrader); !arch || lp.InstalledVersion == "" {
 			continue
 		}

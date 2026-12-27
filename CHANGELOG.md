@@ -10,9 +10,10 @@ All notable changes to this project will be documented in this file.
   - `genv upgrade` now starts with a full `pacman -Syu`, also with `--only`. Until now it ran one only at the end, so no additional packages are changed. If it fails, `paru` and `yay` packages are left alone.
   - Tracked packages that the full upgrade changed are recorded and their services restarted, also when they were not selected.
   - If the system is behind its package database, for example after a failed upgrade, the timer leaves `paru` and `yay` packages alone too. Run `genv upgrade` once after installing this version, because earlier versions could leave a system in that state.
+  - `genv add` and `genv apply` still install with an ordinary `pacman -S`. On a system that is behind its database, run `genv upgrade` first.
   - Updates are found with `checkupdates` (pacman-contrib), without changing the system database and without `sudo`. Without it, `genv updates check` only knows the updates seen at the last full upgrade.
   - The timer no longer upgrades `pacman` packages itself with passwordless `sudo`. That needs `genv upgrade`, or the opt-in helper with `system.enabled`.
-- The timer no longer upgrades a package that it put off because of a service check, when another package of the same manager was upgraded in the same command.
+- The timer no longer upgrades a package that it put off because of a service check, when another package of the same manager was upgraded in the same command, or when it is tracked under a second id.
 - `genv upgrade --json` and `genv updates check --json` report warnings, for example that updates could not be listed.
 - Privileged update helper: an unusable v4.8.0 request file no longer holds back the follow-up of other requests, and versions are read side by side, so one slow package no longer holds up the others.
 

@@ -952,3 +952,17 @@ func TestApplyJSON_restarts_service_whose_watched_file_changed(t *testing.T) {
 		t.Errorf("services = %+v, want one reported restart\n%s", env.Data.Services, out)
 	}
 }
+
+func TestWithSamePackage(t *testing.T) {
+	lf := &genvfile.LockFile{Packages: []genvfile.LockedPackage{
+		{ID: "nginx", Manager: "apt", PkgName: "nginx"}, {ID: "web", Manager: "apt", PkgName: "nginx"},
+		{ID: "brewed", Manager: "brew", PkgName: "nginx"},
+		{ID: "db", Manager: "pacman", PkgName: "pg"}, {ID: "db2", Manager: "yay", PkgName: "pg"},
+	}}
+	if got := withSamePackage(lf, []string{"nginx", "db2"}); !slices.Equal(got, []string{"nginx", "db2", "web", "db"}) {
+		t.Fatal(got)
+	}
+	if got := withSamePackage(lf, nil); len(got) != 0 {
+		t.Fatal(got)
+	}
+}

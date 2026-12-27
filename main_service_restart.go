@@ -6,6 +6,7 @@ import (
 	"os"
 	"time"
 
+	"github.com/ks1686/genv/internal/adapter"
 	"github.com/ks1686/genv/internal/files"
 	"github.com/ks1686/genv/internal/genvfile"
 	"github.com/ks1686/genv/internal/plan"
@@ -13,6 +14,7 @@ import (
 	"github.com/ks1686/genv/internal/service"
 	"github.com/ks1686/genv/internal/upgrade"
 	"github.com/ks1686/genv/internal/verify"
+	"slices"
 )
 
 // restartDeps are the side-effecting operations the restart phase performs.
@@ -432,6 +434,29 @@ func backgroundUpgradeDeferrals(services map[string]schema.Service, upPlan upgra
 		}
 	}
 	return backgroundDeferrals(&p, evidence)
+}
+
+// withSamePackage adds the ids that track the same installed package as one of
+// ids. Upgrading it under another id would change it all the same.
+func withSamePackage(lf *genvfile.LockFile, ids []string) []string {
+	key := func(lp genvfile.LockedPackage) string {
+		if _, arch := adapter.ByName(lp.Manager).(adapter.FullSyncUpgrader); arch {
+			return "pacman\x00" + lp.PkgName // one database for all three
+		}
+		return lp.Manager + "\x00" + lp.PkgName
+	}
+	held := map[string]bool{}
+	for _, lp := range lf.Packages {
+		if slices.Contains(ids, lp.ID) {
+			held[key(lp)] = true
+		}
+	}
+	for _, lp := range lf.Packages {
+		if held[key(lp)] && !slices.Contains(ids, lp.ID) {
+			ids = append(ids, lp.ID)
+		}
+	}
+	return ids
 }
 
 // filterUpgradePlanExcluding drops the actions for the given package ids,
