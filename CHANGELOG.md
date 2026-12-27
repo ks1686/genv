@@ -2,6 +2,16 @@
 
 All notable changes to this project will be documented in this file.
 
+## Unreleased
+
+### Fixed
+
+- Arch: upgrading a tracked `pacman`, `paru` or `yay` package no longer refreshes the package database and then upgrades only that package, which can break other programs.
+  - `genv upgrade` starts with the full `pacman -Syu` that it used to run last, also with `--only`. If that fails, `paru` and `yay` packages are left alone. Its plan was already a full system upgrade, so no additional packages are changed.
+  - Updates are found with `checkupdates` (pacman-contrib), without changing the system database and without `sudo`. Without it, `genv updates check` only knows the updates seen at the last full upgrade.
+  - The timer no longer upgrades `pacman` packages itself with passwordless `sudo`. That needs `genv upgrade`, or the opt-in helper with `system.enabled`.
+- Privileged update helper: an unusable v4.8.0 request file no longer holds back the follow-up of other requests or repeats a restart, and one slow package no longer delays the follow-up of others.
+
 ## v4.8.1 - 2026-12-26
 
 Patch: fixes for the opt-in privileged update helper and for restarts after a partly failed unattended run.

@@ -4645,6 +4645,8 @@ func upgradeCmd(args []string) int {
 		Lock:    lf,
 		Filters: filters,
 		Stdin:   os.Stdin,
+
+		FullSystem: true,
 	})
 	if err != nil {
 		fprintf(os.Stderr, "genv upgrade: %v\n", err)
@@ -4691,7 +4693,7 @@ func upgradeCmd(args []string) int {
 			for i, lp := range a.LPs {
 				ids[i] = lp.ID
 			}
-			detail := strings.Join(a.Cmd, " ")
+			detail := a.CommandLine()
 			if a.External != nil {
 				detail = "managed external release"
 				if a.RemoteVersion != "" {
@@ -4980,7 +4982,7 @@ func upgradeBatchFromAction(a resolver.UpgradeAction, status string) output.Upgr
 		Manager:  manager,
 		IDs:      ids,
 		PkgNames: pkgNames,
-		Cmd:      strings.Join(a.Cmd, " "),
+		Cmd:      a.CommandLine(),
 		Status:   status,
 	}
 	if a.External != nil {

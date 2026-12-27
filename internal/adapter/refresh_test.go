@@ -13,9 +13,6 @@ func TestIndexRefresher_PlanRefresh_argv(t *testing.T) {
 		{Brew{}, []string{"brew", "update"}},
 		{Linuxbrew{}, []string{"brew", "update"}},
 		{Apt{}, []string{"sudo", "apt-get", "update"}},
-		{Pacman{}, []string{"sudo", "pacman", "-Sy", "--noconfirm"}},
-		{Paru{}, []string{"paru", "-Sy", "--noconfirm"}},
-		{Yay{}, []string{"yay", "-Sy", "--noconfirm"}},
 		{Dnf{}, []string{"sudo", "dnf", "makecache"}},
 		{Apk{}, []string{"sudo", "apk", "update"}},
 		{Scoop{}, []string{"scoop", "update"}},
@@ -51,13 +48,23 @@ func TestIndexRefresher_liveRegistryManagersOmitRefresh(t *testing.T) {
 	}
 }
 
-func TestPacman_PlanRefresh_isSyncOnly(t *testing.T) {
-	// -Syu is the v4.3.0 OS vendor step. Tracked refresh must stay -Sy.
-	got := Pacman{}.PlanRefresh()
-	if slices.Contains(got, "-Syu") {
-		t.Fatalf("PlanRefresh = %v, must not use -Syu", got)
-	}
-	if !slices.Contains(got, "-Sy") {
-		t.Fatalf("PlanRefresh = %v, want -Sy", got)
+// Arch supports no partial upgrades: nothing may refresh the pacman database
+// without upgrading the whole system.
+func TestArchManagers_noPartialUpgrade(t *testing.T) {
+	full := []string{"sudo", "pacman", "-Syu"}
+	for _, mgr := range []Adapter{Pacman{}, Paru{}, Yay{}} {
+		if _, ok := mgr.(IndexRefresher); ok {
+			t.Errorf("%s refreshes the database on its own", mgr.Name())
+		}
+		first := mgr.(FullSyncUpgrader).PlanFullSync()
+		if first == nil {
+			first = mgr.PlanUpgrade("git")
+		}
+		if len(first) < 3 || !slices.Equal(first[:3], full) {
+			t.Errorf("%s starts with %v, want a full upgrade", mgr.Name(), first)
+		}
+		if batch := mgr.(BatchUpgrader).PlanUpgradeBatch([]string{"git", "jq"}); slices.Contains(batch, "-Sy") || !slices.Contains(batch, "--needed") {
+			t.Errorf("%s batch %v", mgr.Name(), batch)
+		}
 	}
 }

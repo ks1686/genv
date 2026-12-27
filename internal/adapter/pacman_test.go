@@ -40,7 +40,7 @@ func TestPacman_PlanUninstall(t *testing.T) {
 
 func TestPacman_PlanUpgrade(t *testing.T) {
 	args := Pacman{}.PlanUpgrade("git")
-	want := []string{"sudo", "pacman", "-S", "--needed", "--noconfirm", "git"}
+	want := []string{"sudo", "pacman", "-Syu", "--needed", "--noconfirm", "git"}
 	if len(args) != len(want) {
 		t.Fatalf("PlanUpgrade: got %v, want %v", args, want)
 	}
@@ -53,7 +53,7 @@ func TestPacman_PlanUpgrade(t *testing.T) {
 
 func TestPacman_PlanUpgradeBatch(t *testing.T) {
 	args := Pacman{}.PlanUpgradeBatch([]string{"git", "neovim"})
-	want := []string{"sudo", "pacman", "-S", "--needed", "--noconfirm", "git", "neovim"}
+	want := []string{"sudo", "pacman", "-Syu", "--needed", "--noconfirm", "git", "neovim"}
 	if len(args) != len(want) {
 		t.Fatalf("PlanUpgradeBatch: got %v, want %v", args, want)
 	}
@@ -259,5 +259,27 @@ func TestPacman_Query_And_Version(t *testing.T) {
 	}
 	if !strings.Contains(ver, ".") {
 		t.Errorf("Pacman.QueryVersion(bash): expected dotted version, got %q", ver)
+	}
+}
+
+func TestArchListOutdated_checkupdates(t *testing.T) {
+	installFakeBinary(t, "paru", `[ "$1" = "-Qua" ] && echo "aurpkg 1 -> 2"; exit 0`)
+	installFakeBinary(t, "pacman", `echo "asked the system database" >&2; exit 2`)
+	installFakeBinary(t, "checkupdates", `echo "git 1 -> 2"; echo "vim 1 -> 2"`)
+	got, err := Pacman{}.ListOutdated([]string{"git", "jq"})
+	if err != nil || len(got) != 1 || got["git"] != "2" {
+		t.Fatalf("pacman: %v %v", got, err)
+	}
+	got, err = Paru{}.ListOutdated([]string{"aurpkg", "vim"})
+	if err != nil || len(got) != 2 {
+		t.Fatalf("paru: %v %v", got, err)
+	}
+	installFakeBinary(t, "checkupdates", "exit 2")
+	if got, err := (Pacman{}).ListOutdated([]string{"git"}); err != nil || len(got) != 0 {
+		t.Fatalf("up to date: %v %v", got, err)
+	}
+	installFakeBinary(t, "checkupdates", "exit 1")
+	if _, err := (Pacman{}).ListOutdated([]string{"git"}); err == nil {
+		t.Fatal("a failed check looked like no updates")
 	}
 }

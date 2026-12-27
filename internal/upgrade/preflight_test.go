@@ -444,3 +444,15 @@ func reasons(rows []PreflightRow) []string {
 	}
 	return out
 }
+
+func TestBuildPreflight_archIsLeftToTheHelper(t *testing.T) {
+	isolateFakeManagers(t, "pacman")
+	got := BuildPreflight(PreflightOptions{
+		Spec:      &schema.GenvFile{Packages: []schema.Package{{ID: "git"}}},
+		Lock:      &genvfile.LockFile{Packages: []genvfile.LockedPackage{{ID: "git", Manager: "pacman", PkgName: "git"}}},
+		Privilege: PrivilegeAvailable,
+	})
+	if len(got.Rows) != 1 || got.Rows[0].Verdict != VerdictDeferred || !strings.Contains(got.Rows[0].Reason, "full system upgrade") {
+		t.Fatalf("%+v", got)
+	}
+}

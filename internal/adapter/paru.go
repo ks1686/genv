@@ -29,20 +29,22 @@ func (Paru) PlanUninstall(pkgName string) []string {
 	return []string{"paru", "-Rns", "--noconfirm", pkgName}
 }
 
-// PlanUpgrade reuses PlanInstall: paru -S upgrades to the latest version.
-func (Paru) PlanUpgrade(pkgName string) []string {
-	return []string{"paru", "-S", "--noconfirm", pkgName}
+// PlanUpgrade upgrades one package. It runs after PlanFullSync.
+func (p Paru) PlanUpgrade(pkgName string) []string {
+	return p.PlanUpgradeBatch([]string{pkgName})
 }
 
 // PlanUpgradeBatch upgrades multiple packages in one paru invocation.
 func (Paru) PlanUpgradeBatch(pkgNames []string) []string {
-	args := []string{"paru", "-S", "--noconfirm"}
+	args := []string{"paru", "-S", "--needed", "--noconfirm"}
 	return append(args, pkgNames...)
 }
 
-// PlanRefresh syncs repos; paru escalates itself (no sudo prefix).
-func (Paru) PlanRefresh() []string {
-	return []string{"paru", "-Sy", "--noconfirm"}
+// PlanFullSync upgrades the system first, without the untracked AUR packages
+// that paru -Syu would rebuild. There is no PlanRefresh: -Sy alone sets up a
+// partial upgrade.
+func (Paru) PlanFullSync() []string {
+	return []string{"sudo", "pacman", "-Syu", "--noconfirm"}
 }
 
 func (Paru) PlanClean() [][]string {
@@ -107,5 +109,5 @@ func (Paru) QueryVersion(pkgName string) (string, error) {
 // ListOutdated reports installed packages with a newer version available via
 // paru, keyed by package name -> target version, intersected with pkgNames.
 func (Paru) ListOutdated(pkgNames []string) (map[string]string, error) {
-	return listPacmanQuOutdated("paru", pkgNames)
+	return listAUROutdated("paru", pkgNames)
 }

@@ -296,11 +296,21 @@ func Execute(ctx context.Context, actions []Action, stdin io.Reader, stdout, std
 // one action per package; adapters implementing BatchUpgrader may produce one
 // action for several packages.
 type UpgradeAction struct {
-	LPs           []genvfile.LockedPackage
-	Mgr           adapter.Adapter
+	LPs []genvfile.LockedPackage
+	Mgr adapter.Adapter
+	// Before runs first; when it fails, Cmd does not run.
+	Before        []string
 	Cmd           []string
 	External      *schema.Package
 	RemoteVersion string
+}
+
+// CommandLine is the action's commands as shown to the user.
+func (a UpgradeAction) CommandLine() string {
+	if len(a.Before) == 0 {
+		return strings.Join(a.Cmd, " ")
+	}
+	return strings.Join(a.Before, " ") + " && " + strings.Join(a.Cmd, " ")
 }
 
 // SkippedPackage records a package that was skipped during upgrade planning.
@@ -352,16 +362,20 @@ func PlanUpgrade(packages []genvfile.LockedPackage) (plan []UpgradeAction, skipp
 
 	for _, name := range order {
 		g := groups[name]
+		var before []string
+		if full, ok := g.mgr.(adapter.FullSyncUpgrader); ok {
+			before = full.PlanFullSync()
+		}
 		if batcher, ok := g.mgr.(adapter.BatchUpgrader); ok && len(g.lps) > 1 {
 			pkgNames := make([]string, len(g.lps))
 			for i, lp := range g.lps {
 				pkgNames[i] = lp.PkgName
 			}
-			plan = append(plan, UpgradeAction{LPs: g.lps, Mgr: g.mgr, Cmd: batcher.PlanUpgradeBatch(pkgNames)})
+			plan = append(plan, UpgradeAction{LPs: g.lps, Mgr: g.mgr, Before: before, Cmd: batcher.PlanUpgradeBatch(pkgNames)})
 			continue
 		}
 		for _, lp := range g.lps {
-			plan = append(plan, UpgradeAction{LPs: []genvfile.LockedPackage{lp}, Mgr: g.mgr, Cmd: g.mgr.PlanUpgrade(lp.PkgName)})
+			plan = append(plan, UpgradeAction{LPs: []genvfile.LockedPackage{lp}, Mgr: g.mgr, Before: before, Cmd: g.mgr.PlanUpgrade(lp.PkgName)})
 		}
 	}
 	return plan, skipped
@@ -496,8 +510,17 @@ func ExecuteUpgrade(ctx context.Context, plan []UpgradeAction, stdin io.Reader, 
 			continue
 		}
 
-		argv := a.Cmd
+		argv, before := a.Cmd, a.Before
 		if executionOptions.Unattended {
+			if FullSystemUpgrade(argv) {
+				for _, lp := range a.LPs {
+					out.Skipped = append(out.Skipped, SkippedPackage{ID: lp.ID, Manager: lp.Manager, Reason: UnattendedElevationReason + fullSystemReason})
+				}
+				continue
+			}
+			// Without a refresh this installs nothing newer than the last full
+			// upgrade, apart from the AUR packages themselves.
+			before = nil
 			argv = withNoninteractiveSudo(argv)
 			if skipUnattendedElevation(true, argv) {
 				out.Skipped = append(out.Skipped, skippedElevation(a.LPs, argv)...)
@@ -505,7 +528,13 @@ func ExecuteUpgrade(ctx context.Context, plan []UpgradeAction, stdin io.Reader, 
 			}
 		}
 
-		cmdErr := runSubcmd(ctx, argv, stdin, stdout, stderr)
+		var cmdErr error
+		if len(before) > 0 {
+			cmdErr = runSubcmd(ctx, before, stdin, stdout, stderr)
+		}
+		if cmdErr == nil {
+			cmdErr = runSubcmd(ctx, argv, stdin, stdout, stderr)
+		}
 		if cmdErr != nil {
 			wrappedErr := fmt.Errorf("upgrade %q: %w", ids, cmdErr)
 			out.Errors = append(out.Errors, wrappedErr)

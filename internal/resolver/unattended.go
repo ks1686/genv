@@ -1,6 +1,7 @@
 package resolver
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/ks1686/genv/internal/genvfile"
@@ -20,6 +21,14 @@ var canElevateWithoutPrompt = defaultCanElevateWithoutPrompt
 // unattended package actions need: euid 0 on Unix, an elevated token on Windows.
 func ProcessElevated() bool {
 	return processElevated()
+}
+
+const fullSystemReason = " (Arch needs a full system upgrade; run genv upgrade)"
+
+// FullSystemUpgrade reports whether argv upgrades all of Arch. An unattended run
+// is for tracked packages only, so it leaves that to the opt-in helper.
+func FullSystemUpgrade(argv []string) bool {
+	return slices.Contains(argv, "pacman") && slices.Contains(argv, "-Syu")
 }
 
 // PrivilegeProbe is the scheduler's non-interactive elevation check.

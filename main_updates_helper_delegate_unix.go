@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -16,6 +17,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/ks1686/genv/internal/adapter"
@@ -188,9 +190,7 @@ func refreshIndexesViaHelper(ctx context.Context, logger *slog.Logger, spec *sch
 	if err != nil || !slices.ContainsFunc(kept, func(lp genvfile.LockedPackage) bool { return helperManagerOK(lp.Manager) }) {
 		return prep
 	}
-	if resolver.PrivilegeProbe() {
-		return prep // the planner refreshes these itself
-	}
+	refreshes := !resolver.PrivilegeProbe() // else the planner refreshes apt and dnf itself
 	allow, err := helperAllowlist(ctx, socket)
 	if err != nil {
 		logHelperUnreachable(logger, helperserve.OpStatus, err)
@@ -213,7 +213,7 @@ func refreshIndexesViaHelper(ctx context.Context, logger *slog.Logger, spec *sch
 	}
 	callCtx, cancel := context.WithTimeout(ctx, resolver.DefaultIndexRefreshTimeout)
 	defer cancel()
-	if len(byManager["apt"]) > 0 {
+	if refreshes && len(byManager["apt"]) > 0 {
 		resp, err := helperCall(callCtx, socket, helperserve.Request{Op: helperserve.OpRefreshIndex, Manager: "apt"})
 		if err != nil {
 			logHelperUnreachable(logger, helperserve.OpRefreshIndex, err)
@@ -221,7 +221,7 @@ func refreshIndexesViaHelper(ctx context.Context, logger *slog.Logger, spec *sch
 			report("apt", resp.Result, resp.Reason)
 		}
 	}
-	if len(byManager["dnf"]) > 0 {
+	if refreshes && len(byManager["dnf"]) > 0 {
 		if _, err := helperUserOutput(callCtx, "dnf", "-q", "makecache", "--refresh"); err != nil {
 			report("dnf", helperserve.ResultFailed, err.Error())
 		} else {
@@ -609,6 +609,20 @@ func installedVersion(ctx context.Context, lp genvfile.LockedPackage) string {
 	}
 }
 
+// installedVersions asks for all versions at once, so a slow package cannot keep
+// the others from being followed up.
+func installedVersions(ctx context.Context, pending []helperPending) []string {
+	out := make([]string, len(pending))
+	var wg sync.WaitGroup
+	for i, p := range pending {
+		wg.Go(func() {
+			out[i] = installedVersion(ctx, genvfile.LockedPackage{ID: p.ID, Manager: p.Manager, PkgName: p.PkgName})
+		})
+	}
+	wg.Wait()
+	return out
+}
+
 // dropUnreadable removes packages without a known version from the request.
 func (b *helperBatch) dropUnreadable(known []helperPending) []resolver.SkippedPackage {
 	kept := helperBatch{manager: b.manager}
@@ -724,31 +738,49 @@ func helperPendingPath(lockPath string) (string, error) {
 	return filepath.Join(dir, "updates-helper-pending-"+hex.EncodeToString(sum[:6])+".json"), nil
 }
 
-// readHelperPending returns an error rather than an empty list when a journal
+// helperJournal is the file behind helperPendingPath. genv v4.8.1 wrote only the
+// list of requests.
+type helperJournal struct {
+	// Imported is set once this lock's entries were taken from the v4.8.0
+	// journal, in the same write that saves them.
+	Imported bool            `json:"v480Imported,omitempty"`
+	Requests []helperPending `json:"requests"`
+}
+
+// readHelperJournal returns an error rather than an empty journal when the file
 // exists but cannot be used. A damaged one is moved aside, so the next run works.
-func readHelperPending(lockPath string) ([]helperPending, error) {
+func readHelperJournal(lockPath string) (j helperJournal, err error) {
 	if lockPath == "" {
-		return nil, nil
+		return j, nil
 	}
 	path, err := helperPendingPath(lockPath)
 	if err != nil {
-		return nil, err
+		return j, err
 	}
 	data, err := os.ReadFile(path)
 	if os.IsNotExist(err) {
-		return nil, nil
+		return j, nil
 	}
 	if err != nil {
-		return nil, err
+		return j, err
 	}
-	var out []helperPending
-	if err := json.Unmarshal(data, &out); err != nil {
-		return nil, errors.Join(fmt.Errorf("%s: %w", path, err), os.Rename(path, path+".damaged"))
+	if bytes.HasPrefix(bytes.TrimSpace(data), []byte("[")) {
+		err = json.Unmarshal(data, &j.Requests)
+	} else {
+		err = json.Unmarshal(data, &j)
 	}
-	return out, nil
+	if err != nil {
+		return helperJournal{}, errors.Join(fmt.Errorf("%s: %w", path, err), os.Rename(path, path+".damaged"))
+	}
+	return j, nil
 }
 
-func writeHelperPending(lockPath string, pending []helperPending) error {
+func readHelperPending(lockPath string) ([]helperPending, error) {
+	j, err := readHelperJournal(lockPath)
+	return j.Requests, err
+}
+
+func writeHelperJournal(lockPath string, j helperJournal) error {
 	if lockPath == "" {
 		return nil
 	}
@@ -756,13 +788,13 @@ func writeHelperPending(lockPath string, pending []helperPending) error {
 	if err != nil {
 		return err
 	}
-	if len(pending) == 0 {
+	if len(j.Requests) == 0 && (!j.Imported || !legacyJournalExists()) {
 		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
 			return err
 		}
 		return nil
 	}
-	data, err := json.Marshal(pending)
+	data, err := json.Marshal(j)
 	if err != nil {
 		return err
 	}
@@ -773,46 +805,61 @@ func writeHelperPending(lockPath string, pending []helperPending) error {
 	return os.Rename(tmp, path)
 }
 
-// importLegacyPending moves this lock's entries out of the journal genv v4.8.0
-// shared between all lock files, and returns the journal of this lock. The old
-// entries had no From version, so the one in the lock stands in. They are saved
-// before the lock changes, because that version is then gone.
-func importLegacyPending(logger *slog.Logger, lf *genvfile.LockFile, lockPath string, pending []helperPending) ([]helperPending, error) {
+func writeHelperPending(lockPath string, pending []helperPending) error {
+	j, err := readHelperJournal(lockPath)
+	if err != nil {
+		return err
+	}
+	j.Requests = pending
+	return writeHelperJournal(lockPath, j)
+}
+
+// legacyJournalPath is the journal genv v4.8.0 shared between all lock files.
+func legacyJournalPath() (string, error) {
 	dir, err := genvfile.DefaultDir()
+	return filepath.Join(dir, "updates-helper-pending.json"), err
+}
+
+func legacyJournalExists() bool {
+	path, err := legacyJournalPath()
 	if err != nil {
-		return pending, err
+		return false
 	}
-	path := filepath.Join(dir, "updates-helper-pending.json")
-	if _, err := os.Stat(path); os.IsNotExist(err) {
-		return pending, nil
+	_, err = os.Stat(path)
+	return !os.IsNotExist(err)
+}
+
+// importLegacyPending adds this lock's entries from the v4.8.0 journal to its
+// own, once. The old entries had no From version, so the one in the lock stands
+// in. That works only before the lock changes. The old file is left alone unless
+// nothing else is in it, so a file that cannot be changed does no harm.
+func importLegacyPending(logger *slog.Logger, lf *genvfile.LockFile, lockPath string, j helperJournal) (helperJournal, error) {
+	if j.Imported || lockPath == "" || !legacyJournalExists() {
+		return j, nil
 	}
-	unlock, err := genvfile.LockMutation(path)
+	path, err := legacyJournalPath()
 	if err != nil {
-		return pending, err
+		return j, err
 	}
-	defer unlock()
 	data, err := os.ReadFile(path)
-	if os.IsNotExist(err) {
-		return pending, nil
-	}
 	if err != nil {
-		return pending, err
+		return j, err
 	}
-	type legacyEntry struct {
+	var old []struct {
 		Lock string `json:"lock"`
 		helperPending
 	}
-	var old, others []legacyEntry
 	if err := json.Unmarshal(data, &old); err != nil {
-		return pending, errors.Join(fmt.Errorf("%s: %w", path, err), os.Rename(path, path+".damaged"))
+		return j, fmt.Errorf("%s: %w", path, err)
 	}
-	merged := slices.Clone(pending)
+	merged := helperJournal{Imported: true, Requests: slices.Clone(j.Requests)}
+	others := false
 	for _, e := range old {
 		if e.Lock != lockPath {
-			others = append(others, e)
+			others = true
 			continue
 		}
-		if pendingIndex(merged, e.ID) >= 0 {
+		if pendingIndex(merged.Requests, e.ID) >= 0 {
 			continue
 		}
 		i := slices.IndexFunc(lf.Packages, func(lp genvfile.LockedPackage) bool {
@@ -829,25 +876,15 @@ func importLegacyPending(logger *slog.Logger, lf *genvfile.LockFile, lockPath st
 			continue
 		}
 		e.From = lf.Packages[i].InstalledVersion
-		merged = append(merged, e.helperPending)
+		merged.Requests = append(merged.Requests, e.helperPending)
 	}
-	if len(others) == len(old) {
-		return pending, nil
+	if err := writeHelperJournal(lockPath, merged); err != nil {
+		return j, err
 	}
-	if err := writeHelperPending(lockPath, merged); err != nil {
-		return pending, err
+	if !others {
+		_ = os.Remove(path)
 	}
-	if len(others) == 0 {
-		return merged, os.Remove(path)
-	}
-	if data, err = json.Marshal(others); err != nil {
-		return merged, err
-	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, append(data, '\n'), 0o600); err != nil {
-		return merged, err
-	}
-	return merged, os.Rename(tmp, path)
+	return merged, nil
 }
 
 func pendingIndex(list []helperPending, id string) int {
@@ -906,18 +943,15 @@ func reconcileHelperRequests(ctx context.Context, logger *slog.Logger, lf *genvf
 	if lf == nil {
 		return nil, nil
 	}
-	pending, err := readHelperPending(lockPath)
+	journal, err := readHelperJournal(lockPath)
 	if err == nil {
-		pending, err = importLegacyPending(logger, lf, lockPath, pending)
+		// If this fails, the requests in this lock's own journal still count.
+		journal, err = importLegacyPending(logger, lf, lockPath, journal)
 	}
-	if err != nil {
-		// Following entries up while the old journal still lists them would
-		// repeat their restarts later. They stay on record for the next run.
-		if logger != nil {
-			logger.Warn("updates.apply.helper_pending", slog.Any("err", err))
-		}
-		return nil, nil
+	if err != nil && logger != nil {
+		logger.Warn("updates.apply.helper_pending", slog.Any("err", err))
 	}
+	pending := journal.Requests
 	ctx, cancel := helperCallContext(ctx)
 	defer cancel()
 	giveUp := func(p helperPending, reason string) {
@@ -926,7 +960,8 @@ func reconcileHelperRequests(ctx context.Context, logger *slog.Logger, lf *genvf
 			logger.Warn("updates.apply.helper_pending", slog.String("id", p.ID), slog.String("manager", p.Manager), slog.String("reason", reason))
 		}
 	}
-	for _, p := range pending {
+	versions := installedVersions(ctx, pending)
+	for n, p := range pending {
 		age := time.Since(p.SentAt)
 		i := slices.IndexFunc(lf.Packages, func(lp genvfile.LockedPackage) bool {
 			return lp.ID == p.ID && lp.Manager == p.Manager && lp.PkgName == p.PkgName
@@ -944,7 +979,7 @@ func reconcileHelperRequests(ctx context.Context, logger *slog.Logger, lf *genvf
 			}
 			continue
 		}
-		v := installedVersion(ctx, lf.Packages[i])
+		v := versions[n]
 		switch v {
 		case "":
 			if ctx.Err() == nil && age > helperPendingAbandoned {

@@ -8,6 +8,9 @@ import "context"
 func TrackedStep(plan UpgradePlan, apply func(ctx context.Context) error) Step {
 	cmds := make([][]string, 0, len(plan.Actions))
 	for _, a := range plan.Actions {
+		if len(a.Before) > 0 {
+			cmds = append(cmds, a.Before)
+		}
 		if len(a.Cmd) > 0 {
 			cmds = append(cmds, a.Cmd)
 		}

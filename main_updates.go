@@ -187,7 +187,7 @@ func updatesCheckHuman(w io.Writer, plan upgrade.UpgradePlan) int {
 		for i, lp := range action.LPs {
 			ids[i] = lp.ID
 		}
-		detail := strings.Join(action.Cmd, " ")
+		detail := action.CommandLine()
 		if action.External != nil {
 			detail = "managed external release"
 			if action.RemoteVersion != "" {

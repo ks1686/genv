@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 
+	"github.com/ks1686/genv/internal/adapter"
 	externalpkg "github.com/ks1686/genv/internal/external"
 	"github.com/ks1686/genv/internal/genvfile"
 	"github.com/ks1686/genv/internal/output"
@@ -30,6 +31,10 @@ type UpgradeOptions struct {
 	// Unattended is set only by updates __run-once. Refresh and apply never
 	// prompt for elevation; interactive genv upgrade/apply leave this false.
 	Unattended bool
+	// FullSystem is set by `genv upgrade`, whose OS step upgrades every package
+	// on Arch. Tracked packages with an unknown state are then planned too, so
+	// that their new versions and service restarts are not missed.
+	FullSystem bool
 }
 
 type UpgradePlan struct {
@@ -126,6 +131,23 @@ func BuildUpgradePlan(opts UpgradeOptions) (UpgradePlan, error) {
 	})
 	plan.Refresh = refresh
 	plan.Warnings = append(plan.Warnings, refreshWarns...)
+
+	if !opts.Filters.All && !adapter.HasCheckupdates() {
+		warned := false
+		for _, lp := range upgradeablePackages {
+			mgr := adapter.ByName(lp.Manager)
+			if _, arch := mgr.(adapter.FullSyncUpgrader); !arch || !mgr.Available() {
+				continue
+			}
+			if opts.FullSystem {
+				keepAll[lp.Manager] = true
+			}
+			if !warned {
+				warned = true
+				plan.Warnings = append(plan.Warnings, "checkupdates (pacman-contrib) is not installed, so new Arch updates cannot be listed")
+			}
+		}
+	}
 
 	if !opts.Filters.All {
 		filterable := packagesForOutdated(upgradeablePackages, keepAll)

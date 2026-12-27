@@ -87,6 +87,15 @@ type OutdatedLister interface {
 	ListOutdated(pkgNames []string) (map[string]string, error)
 }
 
+// FullSyncUpgrader is an optional extension for managers that install from the
+// pacman database. Arch supports no partial upgrades: refreshing that database
+// and then upgrading only some packages can break the others. PlanFullSync is
+// the full system upgrade that has to come before such an upgrade. It is nil
+// when PlanUpgrade already does one.
+type FullSyncUpgrader interface {
+	PlanFullSync() []string
+}
+
 // IndexRefresher is an optional extension for managers whose outdated query
 // reads a local/cached index. PlanRefresh returns the argv to fetch that
 // index (metadata only — not an upgrade). The upgrade planner runs it once

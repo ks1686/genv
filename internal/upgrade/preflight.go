@@ -194,6 +194,12 @@ func classifyNative(row PreflightRow, lp genvfile.LockedPackage, priv PrivilegeS
 		row.NextStep = "install the package manager before the worker can consider this package"
 		return row
 	}
+	if resolver.FullSystemUpgrade(mgr.PlanUpgrade(lp.PkgName)) {
+		row.Verdict = VerdictDeferred
+		row.Reason = "Arch needs a full system upgrade, which the worker leaves to the opt-in helper"
+		row.NextStep = "run genv upgrade in a terminal, or enable the helper with system.enabled"
+		return row
+	}
 	if resolver.RequiresElevationUnattended(mgr.PlanUpgrade(lp.PkgName)) {
 		return applyPrivilege(row, priv, "package upgrade")
 	}

@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"io"
+	"os"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
@@ -11,6 +13,7 @@ import (
 
 	"github.com/ks1686/genv/internal/adapter"
 	"github.com/ks1686/genv/internal/genvfile"
+	"github.com/ks1686/genv/internal/testutil"
 )
 
 func TestRequiresElevationUnattended_usesSchedulerSwitch(t *testing.T) {
@@ -182,5 +185,51 @@ func TestExecuteUpgrade_interactiveStillRunsElevatingCommand(t *testing.T) {
 	}
 	if len(out.Skipped) != 0 {
 		t.Fatalf("skipped = %v, interactive must not skip", out.Skipped)
+	}
+}
+
+// Arch supports no partial upgrades. An unattended run leaves the full upgrade
+// to the helper, even with passwordless sudo.
+func TestExecuteUpgrade_archFullUpgrade(t *testing.T) {
+	orig := canElevateWithoutPrompt
+	canElevateWithoutPrompt = func() bool { return true }
+	t.Cleanup(func() { canElevateWithoutPrompt = orig })
+	log := filepath.Join(t.TempDir(), "log")
+	testutil.InstallFakeBinary(t, "pacman", "exit 0")
+	testutil.InstallFakeBinary(t, "sudo", `echo "sudo $*" >> "`+log+`"; [ ! -e "`+log+`.fail" ]`)
+	testutil.InstallFakeBinary(t, "paru", `[ "$1" = "-S" ] && echo "paru $*" >> "`+log+`"; exit 0`)
+	plan, skipped := PlanUpgrade([]genvfile.LockedPackage{
+		{ID: "git", Manager: "pacman", PkgName: "git"}, {ID: "aur", Manager: "paru", PkgName: "aur"},
+	})
+	if len(skipped) != 0 || len(plan) != 2 {
+		t.Fatalf("%v %v", plan, skipped)
+	}
+	const sync, aur = "sudo pacman -Syu --noconfirm", "paru -S --needed --noconfirm aur"
+	if got := plan[1].CommandLine(); got != sync+" && "+aur {
+		t.Fatalf("shown as %q", got)
+	}
+	ran := func() string {
+		data, _ := os.ReadFile(log)
+		_ = os.WriteFile(log, nil, 0o600)
+		return strings.TrimSpace(string(data))
+	}
+	ExecuteUpgrade(context.Background(), plan, nil, io.Discard, io.Discard)
+	if got := ran(); got != "sudo pacman -Syu --needed --noconfirm git\n"+sync+"\n"+aur {
+		t.Fatalf("ran\n%s", got)
+	}
+	out := ExecuteUpgrade(context.Background(), plan, nil, io.Discard, io.Discard, ApplyExecutionOptions{Unattended: true})
+	if got := ran(); got != aur {
+		t.Fatalf("unattended ran\n%s", got)
+	}
+	if len(out.Skipped) != 1 || out.Skipped[0].ID != "git" || !strings.HasPrefix(out.Skipped[0].Reason, UnattendedElevationReason) {
+		t.Fatalf("skipped %v", out.Skipped)
+	}
+	// The database may be refreshed but the system not upgraded: stop there.
+	if err := os.WriteFile(log+".fail", nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out = ExecuteUpgrade(context.Background(), plan[1:], nil, io.Discard, io.Discard)
+	if got := ran(); got != sync || len(out.Errors) != 1 {
+		t.Fatalf("after a failed upgrade ran\n%s\n%v", got, out.Errors)
 	}
 }

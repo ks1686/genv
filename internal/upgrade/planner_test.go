@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -596,4 +597,27 @@ func (upgradeFailureTestAdapter) Query(pkgName string) (bool, error)    { return
 func (upgradeFailureTestAdapter) ListInstalled() ([]string, error)      { return nil, nil }
 func (upgradeFailureTestAdapter) QueryVersion(pkgName string) (string, error) {
 	return "", nil
+}
+
+// `genv upgrade` upgrades all of Arch, so without checkupdates every tracked
+// package may change.
+func TestBuildUpgradePlan_archWithoutCheckupdates(t *testing.T) {
+	testutil.InstallFakeBinary(t, "pacman", "exit 1")
+	if _, err := exec.LookPath("checkupdates"); err == nil {
+		t.Skip("checkupdates is installed")
+	}
+	opts := UpgradeOptions{
+		Spec: &schema.GenvFile{Packages: []schema.Package{{ID: "git"}}},
+		Lock: &genvfile.LockFile{Packages: []genvfile.LockedPackage{{ID: "git", Manager: "pacman", PkgName: "git"}}},
+	}
+	for _, full := range []bool{false, true} {
+		opts.FullSystem = full
+		plan, err := BuildUpgradePlan(opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if (len(plan.Actions) == 1) != full || len(plan.Refresh) != 0 || !strings.Contains(strings.Join(plan.Warnings, " "), "pacman-contrib") {
+			t.Fatalf("full=%v: %+v", full, plan)
+		}
+	}
 }

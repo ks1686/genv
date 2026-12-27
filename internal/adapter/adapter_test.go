@@ -810,7 +810,7 @@ func TestPlanUpgrade_ContainsUpgradeVerb(t *testing.T) {
 		{"snap", "refresh"},
 		{"brew", "upgrade"},
 		{"uv", "--upgrade"},
-		{"pacman", "-S"},
+		{"pacman", "-Syu"},
 		{"apt", "--only-upgrade"},
 		{"dnf", "upgrade"},
 		{"apk", "upgrade"},

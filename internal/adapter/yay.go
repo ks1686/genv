@@ -29,20 +29,22 @@ func (Yay) PlanUninstall(pkgName string) []string {
 	return []string{"yay", "-Rns", "--noconfirm", pkgName}
 }
 
-// PlanUpgrade reuses PlanInstall: yay -S upgrades to the latest version.
-func (Yay) PlanUpgrade(pkgName string) []string {
-	return []string{"yay", "-S", "--noconfirm", pkgName}
+// PlanUpgrade upgrades one package. It runs after PlanFullSync.
+func (p Yay) PlanUpgrade(pkgName string) []string {
+	return p.PlanUpgradeBatch([]string{pkgName})
 }
 
 // PlanUpgradeBatch upgrades multiple packages in one yay invocation.
 func (Yay) PlanUpgradeBatch(pkgNames []string) []string {
-	args := []string{"yay", "-S", "--noconfirm"}
+	args := []string{"yay", "-S", "--needed", "--noconfirm"}
 	return append(args, pkgNames...)
 }
 
-// PlanRefresh syncs repos; yay escalates itself (no sudo prefix).
-func (Yay) PlanRefresh() []string {
-	return []string{"yay", "-Sy", "--noconfirm"}
+// PlanFullSync upgrades the system first, without the untracked AUR packages
+// that yay -Syu would rebuild. There is no PlanRefresh: -Sy alone sets up a
+// partial upgrade.
+func (Yay) PlanFullSync() []string {
+	return []string{"sudo", "pacman", "-Syu", "--noconfirm"}
 }
 
 func (Yay) PlanClean() [][]string {
@@ -107,5 +109,5 @@ func (Yay) QueryVersion(pkgName string) (string, error) {
 // ListOutdated reports installed packages with a newer version available via
 // yay, keyed by package name -> target version, intersected with pkgNames.
 func (Yay) ListOutdated(pkgNames []string) (map[string]string, error) {
-	return listPacmanQuOutdated("yay", pkgNames)
+	return listAUROutdated("yay", pkgNames)
 }

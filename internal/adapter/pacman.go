@@ -35,23 +35,21 @@ func (Pacman) PlanUninstall(pkgName string) []string {
 	return []string{"sudo", "pacman", "-Rs", "--noconfirm", pkgName}
 }
 
-// PlanUpgrade reuses PlanInstall: pacman -S upgrades to the latest version.
-func (Pacman) PlanUpgrade(pkgName string) []string {
-	return []string{"sudo", "pacman", "-S", "--needed", "--noconfirm", pkgName}
+// PlanUpgrade is a full system upgrade that also names the tracked package.
+func (p Pacman) PlanUpgrade(pkgName string) []string {
+	return p.PlanUpgradeBatch([]string{pkgName})
 }
 
-// PlanUpgradeBatch upgrades multiple packages in one pacman invocation,
-// avoiding repeated database syncs and privilege elevations.
+// PlanUpgradeBatch upgrades the system in one transaction. A plain -S after -Sy
+// would be a partial upgrade, which Arch does not support.
 func (Pacman) PlanUpgradeBatch(pkgNames []string) []string {
-	args := []string{"sudo", "pacman", "-S", "--needed", "--noconfirm"}
+	args := []string{"sudo", "pacman", "-Syu", "--needed", "--noconfirm"}
 	return append(args, pkgNames...)
 }
 
-// PlanRefresh syncs the official repos only. Do not use -Syu here; that is
-// the genv upgrade OS vendor step, not tracked-package index refresh.
-func (Pacman) PlanRefresh() []string {
-	return []string{"sudo", "pacman", "-Sy", "--noconfirm"}
-}
+// PlanFullSync is nil: PlanUpgrade is the full upgrade. pacman has no
+// PlanRefresh, because -Sy alone sets up a partial upgrade.
+func (Pacman) PlanFullSync() []string { return nil }
 
 func (Pacman) PlanClean() [][]string {
 	return [][]string{{"sudo", "pacman", "-Sc", "--noconfirm"}}
@@ -125,7 +123,54 @@ func (Pacman) QueryVersion(pkgName string) (string, error) {
 // ListOutdated reports installed pacman packages with a newer version in the
 // repos, keyed by package name -> target version, intersected with pkgNames.
 func (Pacman) ListOutdated(pkgNames []string) (map[string]string, error) {
-	return listPacmanQuOutdated("pacman", pkgNames)
+	out, err := listRepoOutdated("pacman")
+	if err != nil {
+		return nil, err
+	}
+	return intersectNameMap(out, pkgNames), nil
+}
+
+// HasCheckupdates reports whether pacman-contrib's checkupdates is installed.
+func HasCheckupdates() bool {
+	_, err := lookPath("checkupdates")
+	return err == nil
+}
+
+// listRepoOutdated asks checkupdates, which looks at current repositories in its
+// own copy of the database and leaves the system's alone. Without it, only what
+// was known at the last full upgrade can be reported.
+func listRepoOutdated(cmd string) (map[string]string, error) {
+	if !HasCheckupdates() {
+		lines, err := runPacmanQuOutput(cmd, "-Qu")
+		return parsePacmanQuLines(lines), err
+	}
+	out, err := runProbe("checkupdates")
+	if err != nil {
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) && exitErr.ExitCode() == 2 {
+			return map[string]string{}, nil // nothing to update
+		}
+		return nil, err
+	}
+	return parsePacmanQuLines(trimmedNonEmptyLines(string(out))), nil
+}
+
+// listAUROutdated adds what the AUR helper cmd knows to the repository updates.
+func listAUROutdated(cmd string, pkgNames []string) (map[string]string, error) {
+	out, err := listRepoOutdated(cmd)
+	if err != nil {
+		return nil, err
+	}
+	if HasCheckupdates() {
+		lines, err := runPacmanQuOutput(cmd, "-Qua")
+		if err != nil {
+			return nil, err
+		}
+		for name, v := range parsePacmanQuLines(lines) {
+			out[name] = v
+		}
+	}
+	return intersectNameMap(out, pkgNames), nil
 }
 
 // parsePacmanQuLines parses `pacman -Qu` / `paru -Qu` / `yay -Qu` lines such as
@@ -147,17 +192,9 @@ func parsePacmanQuLines(lines []string) map[string]string {
 	return out
 }
 
-func listPacmanQuOutdated(cmd string, pkgNames []string) (map[string]string, error) {
-	lines, err := runPacmanQuOutput(cmd)
-	if err != nil {
-		return nil, err
-	}
-	return intersectNameMap(parsePacmanQuLines(lines), pkgNames), nil
-}
-
-// runPacmanQuOutput runs cmd -Qu. Exit code 1 means the system is up to date.
-func runPacmanQuOutput(cmd string) ([]string, error) {
-	out, err := runProbe(cmd, "-Qu")
+// runPacmanQuOutput runs cmd with a -Qu query. Exit code 1 means the system is up to date.
+func runPacmanQuOutput(cmd, query string) ([]string, error) {
+	out, err := runProbe(cmd, query)
 	if err != nil {
 		var exitErr *exec.ExitError
 		if errors.As(err, &exitErr) && exitErr.ExitCode() == 1 {

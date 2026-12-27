@@ -659,9 +659,16 @@ func TestReconcileHelperRequests_v480Journal(t *testing.T) {
 	if up, _ := reconcileHelperRequests(context.Background(), nil, lf, "/a.lock", nil); len(up) != 0 {
 		t.Fatalf("repeated: %v", up)
 	}
-	left, err := os.ReadFile(legacy)
-	if err != nil || strings.Contains(string(left), "/a.lock") || !strings.Contains(string(left), "/b.lock") {
-		t.Fatalf("other lock's entry: %s %v", left, err)
+	// The old file stays for the other lock, and goes with its last entry.
+	if left, err := os.ReadFile(legacy); err != nil || string(left) != old {
+		t.Fatalf("old journal changed: %s %v", left, err)
+	}
+	if err := os.WriteFile(legacy, []byte("["+entry("/c.lock", "nginx")+"]"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	reconcileHelperRequests(context.Background(), nil, lf, "/c.lock", nil)
+	if _, err := os.Stat(legacy); !os.IsNotExist(err) {
+		t.Fatalf("old journal left behind: %v", err)
 	}
 }
 
@@ -717,31 +724,52 @@ func TestReconcileHelperRequests_ambiguousIDIsKept(t *testing.T) {
 	}
 }
 
-// The old journal cannot be rewritten: nothing may be settled yet.
-func TestReconcileHelperRequests_v480JournalStuck(t *testing.T) {
+// A journal of genv v4.8.1 is a plain list. An unusable v4.8.0 journal must not
+// keep its requests from being followed up.
+func TestReconcileHelperRequests_v481Journal(t *testing.T) {
 	fakeHelper(t, map[string]string{"nginx": "2"}, nil)
 	dir, err := genvfile.DefaultDir()
 	if err != nil {
 		t.Fatal(err)
 	}
-	legacy := filepath.Join(dir, "updates-helper-pending.json")
-	at := time.Now().UTC().Format(time.RFC3339)
-	old := `[{"lock":"/a.lock","id":"nginx","manager":"apt","pkgName":"nginx","sentAt":"` + at + `"},{"lock":"/b.lock","id":"x","manager":"apt","pkgName":"x","sentAt":"` + at + `"}]`
-	if err := os.WriteFile(legacy, []byte(old), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "updates-helper-pending.json"), []byte("{"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Mkdir(legacy+".tmp", 0o700); err != nil {
+	path, _ := helperPendingPath("/a.lock")
+	list := `[{"id":"nginx","manager":"apt","pkgName":"nginx","from":"1","sentAt":"` + time.Now().UTC().Format(time.RFC3339) + `"}]`
+	if err := os.WriteFile(path, []byte(list), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	lf, _ := aptLock("nginx")
-	if up, settled := reconcileHelperRequests(context.Background(), nil, lf, "/a.lock", nil); len(up) != 0 || len(settled) != 0 {
+	if up, settled := reconcileHelperRequests(context.Background(), nil, lf, "/a.lock", nil); len(up) != 1 || len(settled) != 1 {
 		t.Fatalf("%v %v", up, settled)
 	}
-	if err := os.Remove(legacy + ".tmp"); err != nil {
+}
+
+// Packages that hang must not keep a later one from being followed up.
+func TestReconcileHelperRequests_slowQueries(t *testing.T) {
+	fakeHelper(t, nil, nil)
+	release := make(chan struct{})
+	defer close(release)
+	helperQueryVersion = func(_, name string) (string, error) {
+		if name != "last" {
+			<-release
+		}
+		return "2", nil
+	}
+	ids := []string{"a", "b", "c", "last"}
+	lf, _ := aptLock(ids...)
+	var pending []helperPending
+	for _, id := range ids {
+		pending = append(pending, helperPending{ID: id, Manager: "apt", PkgName: id, From: "1", SentAt: time.Now()})
+	}
+	if err := writeHelperPending("/a.lock", pending); err != nil {
 		t.Fatal(err)
 	}
-	if up, settled := reconcileHelperRequests(context.Background(), nil, lf, "/a.lock", nil); len(up) != 1 || len(settled) != 1 {
-		t.Fatalf("next run: %v %v", up, settled)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	if up, _ := reconcileHelperRequests(ctx, nil, lf, "/a.lock", nil); len(up) != 1 || up[0].ID != "last" {
+		t.Fatalf("%v", up)
 	}
 }
 
