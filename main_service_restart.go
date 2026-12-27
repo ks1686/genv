@@ -10,6 +10,7 @@ import (
 	"github.com/ks1686/genv/internal/files"
 	"github.com/ks1686/genv/internal/genvfile"
 	"github.com/ks1686/genv/internal/plan"
+	"github.com/ks1686/genv/internal/resolver"
 	"github.com/ks1686/genv/internal/schema"
 	"github.com/ks1686/genv/internal/service"
 	"github.com/ks1686/genv/internal/upgrade"
@@ -434,6 +435,25 @@ func backgroundUpgradeDeferrals(services map[string]schema.Service, upPlan upgra
 		}
 	}
 	return backgroundDeferrals(&p, evidence)
+}
+
+// upgradeDeferrals is backgroundUpgradeDeferrals for packages that are tracked
+// under several ids. A service may watch one that a filter took out of the plan.
+func upgradeDeferrals(services map[string]schema.Service, lf *genvfile.LockFile, upPlan upgrade.UpgradePlan) []string {
+	var planned []string
+	for _, a := range upPlan.Actions {
+		for _, lp := range a.LPs {
+			planned = append(planned, lp.ID)
+		}
+	}
+	planned = withSamePackage(lf, planned)
+	var changed []genvfile.LockedPackage
+	for _, lp := range lf.Packages {
+		if slices.Contains(planned, lp.ID) {
+			changed = append(changed, lp)
+		}
+	}
+	return withSamePackage(lf, backgroundUpgradeDeferrals(services, upgrade.UpgradePlan{Actions: []resolver.UpgradeAction{{LPs: changed}}}))
 }
 
 // withSamePackage adds the ids that track the same installed package as one of

@@ -198,7 +198,7 @@ func updatesRunOnceBody(ctx context.Context, logger *slog.Logger, f *schema.Genv
 	// a human is not upgraded at all. Upgrading it and skipping the restart would
 	// leave a service running against a binary nobody has restarted, which is
 	// exactly the failure this feature exists to prevent.
-	deferred := withSamePackage(lf, backgroundUpgradeDeferrals(f.Services, plan))
+	deferred := upgradeDeferrals(f.Services, lf, plan)
 	if len(deferred) > 0 {
 		for _, id := range deferred {
 			logger.Info("updates.apply.deferred",

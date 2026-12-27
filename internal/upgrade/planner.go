@@ -193,13 +193,20 @@ func RunUpgrade(ctx context.Context, opts UpgradeRunOptions) UpgradeRunResult {
 // RecordSystemUpgrade adds what the pacman -Syu of the system step changed to
 // result and the lock file. The tracked plan may have been empty.
 func RecordSystemUpgrade(lf *genvfile.LockFile, lockPath string, result *UpgradeRunResult) {
-	more := archChanges(lf, result.Upgraded)
-	if len(more) == 0 {
+	changed := archChanges(lf, nil)
+	if len(changed) == 0 {
 		return
 	}
-	result.Upgraded = append(result.Upgraded, more...)
-	applyUpgradedVersions(lf, more)
+	for _, lp := range changed {
+		if i := slices.IndexFunc(result.Upgraded, func(u genvfile.LockedPackage) bool { return u.ID == lp.ID }); i >= 0 {
+			result.Upgraded[i] = lp // upgraded twice
+		} else {
+			result.Upgraded = append(result.Upgraded, lp)
+		}
+	}
+	applyUpgradedVersions(lf, changed)
 	if lockPath != "" {
+		result.LockWriteError = nil // this write includes the earlier one
 		if err := genvfile.WriteLock(lockPath, lf); err != nil {
 			result.LockWriteError = fmt.Errorf("writing lock: %w", err)
 		}

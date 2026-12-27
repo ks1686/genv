@@ -966,3 +966,19 @@ func TestWithSamePackage(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+// updates.only names one id of a package that a service watches under another.
+func TestUpgradeDeferrals_watchedIDFilteredOut(t *testing.T) {
+	lf := &genvfile.LockFile{Packages: []genvfile.LockedPackage{
+		{ID: "nginx", Manager: "apt", PkgName: "nginx"}, {ID: "web", Manager: "apt", PkgName: "nginx"}, {ID: "jq", Manager: "apt", PkgName: "jq"},
+	}}
+	svcs := map[string]schema.Service{"site": {Start: []string{"true"}, Watch: []string{"watch:nginx"}, HealthCheck: &schema.HealthCheck{Command: []string{"probe"}}}}
+	plan := upgrade.UpgradePlan{Actions: []resolver.UpgradeAction{{LPs: lf.Packages[1:]}}}
+	if got := upgradeDeferrals(svcs, lf, plan); !slices.Contains(got, "web") || slices.Contains(got, "jq") {
+		t.Fatal(got)
+	}
+	plan.Actions[0].LPs = lf.Packages[2:]
+	if got := upgradeDeferrals(svcs, lf, plan); len(got) != 0 {
+		t.Fatal(got)
+	}
+}

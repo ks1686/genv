@@ -643,8 +643,9 @@ func TestRecordSystemUpgrade(t *testing.T) {
 	lock := &genvfile.LockFile{Packages: []genvfile.LockedPackage{{ID: "nginx", Manager: "pacman", PkgName: "nginx", InstalledVersion: "1"}}}
 	var result UpgradeRunResult
 	for range 2 {
+		lock.Packages[0].InstalledVersion = "1" // the second time, already in result
 		RecordSystemUpgrade(lock, "", &result)
-		if len(result.Upgraded) != 1 || lock.Packages[0].InstalledVersion != "2" {
+		if len(result.Upgraded) != 1 || result.Upgraded[0].InstalledVersion != "2" || lock.Packages[0].InstalledVersion != "2" {
 			t.Fatalf("%+v %+v", result, lock.Packages)
 		}
 	}
