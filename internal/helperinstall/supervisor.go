@@ -163,8 +163,7 @@ func (s *execSupervisor) DeactivateAndForget(ctx context.Context) error {
 	if _, err := s.runFor(ctx, s.stopTimeout, "disable", "--now", s.label); err != nil {
 		return err
 	}
-	_, err = s.run(ctx, "reset-failed", s.label)
-	return err
+	return s.resetFailed(ctx)
 }
 
 func (s *execSupervisor) Enable(ctx context.Context) error {
@@ -212,8 +211,16 @@ func (s *execSupervisor) Disable(ctx context.Context) error {
 	if _, err := s.runFor(ctx, s.stopTimeout, "disable", "--now", s.label); err != nil {
 		return err
 	}
-	_, err := s.run(ctx, "reset-failed", s.label)
-	return err
+	return s.resetFailed(ctx)
+}
+
+// resetFailed clears an earlier failure. systemd forgets a stopped and disabled
+// unit at once and then reports it as not loaded, so only a timeout counts.
+func (s *execSupervisor) resetFailed(ctx context.Context) error {
+	if _, err := s.run(ctx, "reset-failed", s.label); errors.Is(err, errSupervisorTimeout) {
+		return err
+	}
+	return nil
 }
 
 func (s *execSupervisor) Inspect(ctx context.Context) (SupervisorState, error) {

@@ -875,7 +875,7 @@ func removeOne(l Layout, dirPath, name string, uid, gid uint32, match func([]byt
 			return kept, nil
 		}
 		for _, n := range names {
-			if n == name || strings.HasPrefix(n, ".") {
+			if n == name || n == l.CreatedFile || strings.HasPrefix(n, ".") {
 				continue
 			}
 			kept = append(kept, l.Path(dirPath, n)+" (unrelated)")

@@ -16,6 +16,8 @@ All notable changes to this project will be documented in this file.
 - `genv upgrade --json` and `genv updates check --json` report warnings, for example that updates could not be listed.
 - Privileged update helper: an unusable v4.8.0 request file no longer holds back the follow-up of other requests, and versions are read side by side, so one slow package no longer holds up the others.
 
+- `genv updates helper disable` and `uninstall` no longer stop with "not loaded" on systemd. Uninstall left all files in place then.
+
 ### Security
 
 A review of the privileged helper found no way to run other commands as root. These points were hardened:
