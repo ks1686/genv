@@ -17,6 +17,7 @@ import (
 
 	"github.com/ks1686/genv/internal/helperpolicy"
 	"golang.org/x/sys/unix"
+	"slices"
 )
 
 func TestProtocolDecodeAndCap(t *testing.T) {
@@ -65,7 +66,7 @@ func TestPlanSystemVariants(t *testing.T) {
 	if _, err := planSystem("windows", look("pacman")); err == nil {
 		t.Fatal("windows")
 	}
-	if p, err := planTracked("apt", []string{"curl"}); err != nil || len(p) != 2 || p[0][0] != "apt-get" || p[0][1] != "update" {
+	if p, err := planTracked("apt", []string{"curl"}); err != nil || len(p) != 2 || p[0][0] != "apt-get" || p[0][1] != "update" || !slices.Contains(p[1], "Dpkg::Options::=--force-confold") || p[1][len(p[1])-1] != "curl" {
 		t.Fatalf("apt tracked %v %v", p, err)
 	}
 	if p, err := planSystem("linux", func(name string) (string, error) {
@@ -432,5 +433,16 @@ func writeSystemPolicy(t *testing.T, env *serveEnv) {
 		LookupUser:   func(string) (uint32, error) { return env.uid, nil },
 		LookupUID:    func(uint32) (string, error) { return "tester", nil },
 		LoadLocation: time.LoadLocation,
+	}
+}
+
+func TestMain(m *testing.M) {
+	refusalDelay = 0
+	os.Exit(m.Run())
+}
+
+func TestCapName(t *testing.T) {
+	if got := capName(strings.Repeat("a", 60000)); len(got) != 64 {
+		t.Fatalf("%d bytes would reach the audit log", len(got))
 	}
 }

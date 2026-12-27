@@ -264,12 +264,20 @@ func TestR6RuntimeDir(t *testing.T) {
 	if err := os.WriteFile(other, []byte("keep"), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	for _, name := range []string{ServeLockName, UpdateLockName} {
+		if err := os.WriteFile(filepath.Join(rt, name), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	code, rep := RunUninstall(context.Background(), env.cfg, false)
 	if code != 0 {
 		t.Fatalf("uninstall %d %+v", code, rep)
 	}
 	if _, err := os.Stat(other); err != nil {
 		t.Fatal("unrelated runtime file was removed")
+	}
+	if left, _ := os.ReadDir(rt); len(left) != 1 {
+		t.Fatalf("lock files left behind: %v", left)
 	}
 	env2 := newEnv(t)
 	env2.installOK(t)

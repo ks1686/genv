@@ -153,7 +153,7 @@ func checkTracked(p Policy, osName string) []Issue {
 			continue
 		}
 		seen[name] = true
-		if strings.HasPrefix(name, "-") || !packageNameRE.MatchString(name) {
+		if strings.HasSuffix(name, "-") || !packageNameRE.MatchString(name) { // apt removes "name-"
 			issues = append(issues, Issue{Field: field, Message: "invalid package name " + capToken(name)})
 		}
 	}

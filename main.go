@@ -4668,7 +4668,7 @@ func upgradeCmd(args []string) int {
 	}
 
 	if *jsonOut {
-		return upgradeJSON(*dryRun, *yes, hostName, *file, lockPath, hookTimeout, f, lf, plan, skipped, planResult.Refresh, filters, extraJSON, upgradeRestartJSON{
+		return upgradeJSON(*dryRun, *yes, hostName, *file, lockPath, hookTimeout, f, lf, plan, skipped, planResult.Refresh, planResult.Warnings, filters, extraJSON, upgradeRestartJSON{
 			Services:   f.Services,
 			Before:     lockInstalledVersions(lf),
 			LockPath:   lockPath,
@@ -5035,7 +5035,7 @@ func upgradeSkippedEntries(skipped []resolver.SkippedPackage) []output.UpgradeSk
 // stderr so stdout stays one JSON object, then reports executed batches,
 // refreshed versions, and failed hooks while preserving the human path's exit
 // codes.
-func upgradeJSON(dryRun, yes bool, hostName, specFile, lockPath string, hookTimeout time.Duration, f *schema.GenvFile, lf *genvfile.LockFile, plan []resolver.UpgradeAction, skipped []resolver.SkippedPackage, refresh []resolver.RefreshAction, filters output.UpgradeFilters, extras extraUpgradeJSON, restart upgradeRestartJSON) int {
+func upgradeJSON(dryRun, yes bool, hostName, specFile, lockPath string, hookTimeout time.Duration, f *schema.GenvFile, lf *genvfile.LockFile, plan []resolver.UpgradeAction, skipped []resolver.SkippedPackage, refresh []resolver.RefreshAction, warnings []string, filters output.UpgradeFilters, extras extraUpgradeJSON, restart upgradeRestartJSON) int {
 	skippedEntries := upgradeSkippedEntries(skipped)
 
 	if dryRun {
@@ -5048,12 +5048,13 @@ func upgradeJSON(dryRun, yes bool, hostName, specFile, lockPath string, hookTime
 			Command: "upgrade",
 			OK:      true,
 			Data: output.UpgradeResult{
-				DryRun:  true,
-				Refresh: refreshBatches(refresh),
-				Batches: batches,
-				Steps:   extras.steps,
-				Skipped: skippedEntries,
-				Filters: filters,
+				Warnings: warnings,
+				DryRun:   true,
+				Refresh:  refreshBatches(refresh),
+				Batches:  batches,
+				Steps:    extras.steps,
+				Skipped:  skippedEntries,
+				Filters:  filters,
 			},
 		})
 	}
@@ -5068,12 +5069,13 @@ func upgradeJSON(dryRun, yes bool, hostName, specFile, lockPath string, hookTime
 			Command: "upgrade",
 			OK:      false,
 			Data: output.UpgradeResult{
-				DryRun:  false,
-				Refresh: refreshBatches(refresh),
-				Batches: batches,
-				Steps:   extras.steps,
-				Skipped: skippedEntries,
-				Filters: filters,
+				Warnings: warnings,
+				DryRun:   false,
+				Refresh:  refreshBatches(refresh),
+				Batches:  batches,
+				Steps:    extras.steps,
+				Skipped:  skippedEntries,
+				Filters:  filters,
 			},
 			Errors: []string{"wet-run requires --yes (pass --dry-run to plan only)"},
 		})
@@ -5094,6 +5096,7 @@ func upgradeJSON(dryRun, yes bool, hostName, specFile, lockPath string, hookTime
 			Command: "upgrade",
 			OK:      len(failedHooks) == 0,
 			Data: output.UpgradeResult{
+				Warnings:    warnings,
 				DryRun:      false,
 				Refresh:     refreshBatches(refresh),
 				Batches:     []output.UpgradeBatch{},
@@ -5119,6 +5122,7 @@ func upgradeJSON(dryRun, yes bool, hostName, specFile, lockPath string, hookTime
 			Command: "upgrade",
 			OK:      false,
 			Data: output.UpgradeResult{
+				Warnings:    warnings,
 				DryRun:      false,
 				Refresh:     refreshBatches(refresh),
 				Batches:     []output.UpgradeBatch{},
@@ -5236,6 +5240,7 @@ func upgradeJSON(dryRun, yes bool, hostName, specFile, lockPath string, hookTime
 		Command: "upgrade",
 		OK:      len(errs) == 0,
 		Data: output.UpgradeResult{
+			Warnings:    warnings,
 			DryRun:      false,
 			Refresh:     refreshBatches(refresh),
 			Batches:     batches,

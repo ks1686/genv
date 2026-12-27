@@ -179,6 +179,9 @@ func RunInstall(ctx context.Context, cfg RunConfig) (int, Report) {
 // ServeLockName is the file a running helper holds locked in the runtime directory.
 const ServeLockName = "serve.lock"
 
+// UpdateLockName is the file it holds locked during an update.
+const UpdateLockName = "update.lock"
+
 // refuseRunning reports an error when the helper runs. Replacing its files would
 // leave the old program serving while status describes the new one. Otherwise it
 // returns the serve lock, or nil when there is no runtime directory yet.
@@ -913,6 +916,12 @@ func sweepRuntime(l Layout, uid, gid uint32) ([]string, error) {
 			continue
 		}
 		if n == l.SocketName && mode&os.ModeSocket != 0 && seen == uid {
+			if err := d.Remove(n); err != nil {
+				return nil, err
+			}
+			continue
+		}
+		if (n == ServeLockName || n == UpdateLockName) && mode.IsRegular() && seen == uid {
 			if err := d.Remove(n); err != nil {
 				return nil, err
 			}

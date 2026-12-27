@@ -96,6 +96,7 @@ func TestR3RejectionTable(t *testing.T) {
 		{"pkg space", withPackages(`["a b"]`), "tracked.packages[0]", ""},
 		{"pkg slash", withPackages(`["../x"]`), "tracked.packages[0]", ""},
 		{"pkg glob", withPackages(`["nginx*"]`), "tracked.packages[0]", ""},
+		{"apt removal", withPackages(`["nginx-"]`), "tracked.packages[0]", ""},
 		{"pkg equals", withPackages(`["a=b"]`), "tracked.packages[0]", ""},
 		{"pkg long", withPackages(`["` + strings.Repeat("a", 129) + `"]`), "tracked.packages[0]", ""},
 		{"pkg dup", withPackages(`["nginx", "nginx"]`), "tracked.packages[1]", "duplicate"},

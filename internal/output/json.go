@@ -306,6 +306,7 @@ type UpgradeResult struct {
 	Steps       []UpgradeStep       `json:"steps,omitempty"`
 	Updated     []UpgradePackage    `json:"updated,omitempty"`
 	Skipped     []UpgradeSkipped    `json:"skipped,omitempty"`
+	Warnings    []string            `json:"warnings,omitempty"`
 	FailedHooks []UpgradeHookResult `json:"failedHooks,omitempty"`
 	// Services reports what the dependency-aware restart phase decided for each
 	// service. Without it, `--json` would leave the same machine in a different

@@ -28,7 +28,7 @@ func planTracked(manager string, packages []string) ([][]string, error) {
 		// libraries. applyTracked requires system.enabled for this plan.
 		return [][]string{{"pacman", "-Syu", "--noconfirm"}}, nil
 	case "apt":
-		install := append([]string{"apt-get", "install", "--only-upgrade", "-y"}, packages...)
+		install := append([]string{"apt-get", "install", "--only-upgrade", "-y"}, append(keepConfig(), packages...)...)
 		return [][]string{
 			{"apt-get", "update"},
 			install,
@@ -39,6 +39,12 @@ func planTracked(manager string, packages []string) ([][]string, error) {
 	default:
 		return nil, fmt.Errorf("manager %q is not privileged", manager)
 	}
+}
+
+// keepConfig makes dpkg keep a changed configuration file. Its question cannot be
+// answered, and would leave the package half installed.
+func keepConfig() []string {
+	return []string{"-o", "Dpkg::Options::=--force-confdef", "-o", "Dpkg::Options::=--force-confold"}
 }
 
 // planRefresh returns the index refresh argv for one manager.
@@ -70,7 +76,7 @@ func planSystem(goos string, lookPath func(string) (string, error)) ([][]string,
 		if _, err := lookPath("apt-get"); err == nil {
 			return [][]string{
 				{"apt-get", "update"},
-				{"apt-get", "upgrade", "-y"},
+				append([]string{"apt-get", "upgrade", "-y"}, keepConfig()...),
 			}, nil
 		}
 		if _, err := lookPath("dnf"); err == nil {

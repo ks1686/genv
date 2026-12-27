@@ -7,10 +7,23 @@ All notable changes to this project will be documented in this file.
 ### Fixed
 
 - Arch: upgrading a tracked `pacman`, `paru` or `yay` package no longer refreshes the package database and then upgrades only that package, which can break other programs.
-  - `genv upgrade` starts with the full `pacman -Syu` that it used to run last, also with `--only`. If that fails, `paru` and `yay` packages are left alone. Its plan was already a full system upgrade, so no additional packages are changed.
+  - `genv upgrade` now starts with a full `pacman -Syu`, also with `--only`. Until now it ran one only at the end, so no additional packages are changed. If it fails, `paru` and `yay` packages are left alone.
+  - Tracked packages that the full upgrade changed are recorded and their services restarted, also when they were not selected.
+  - If the system is behind its package database, for example after a failed upgrade, the timer leaves `paru` and `yay` packages alone too. Run `genv upgrade` once after installing this version, because earlier versions could leave a system in that state.
   - Updates are found with `checkupdates` (pacman-contrib), without changing the system database and without `sudo`. Without it, `genv updates check` only knows the updates seen at the last full upgrade.
   - The timer no longer upgrades `pacman` packages itself with passwordless `sudo`. That needs `genv upgrade`, or the opt-in helper with `system.enabled`.
-- Privileged update helper: an unusable v4.8.0 request file no longer holds back the follow-up of other requests or repeats a restart, and one slow package no longer delays the follow-up of others.
+- The timer no longer upgrades a package that it put off because of a service check, when another package of the same manager was upgraded in the same command.
+- `genv upgrade --json` and `genv updates check --json` report warnings, for example that updates could not be listed.
+- Privileged update helper: an unusable v4.8.0 request file no longer holds back the follow-up of other requests, and versions are read side by side, so one slow package no longer holds up the others.
+
+### Security
+
+A review of the privileged helper found no way to run other commands as root. These points were hardened:
+
+- Requests that change nothing are answered after a second and logged with shortened names, so the allowed user cannot quickly fill the disk through the audit log.
+- `apt` runs without questions and keeps changed configuration files. A question could leave a package half installed. `needrestart` no longer restarts services that the policy does not list.
+- A policy cannot name a package that ends in `-`, which `apt` reads as a removal.
+- `helper uninstall` also removes its own lock files on macOS.
 
 ## v4.8.1 - 2026-12-26
 

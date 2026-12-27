@@ -195,7 +195,7 @@ func TestExecuteUpgrade_archFullUpgrade(t *testing.T) {
 	canElevateWithoutPrompt = func() bool { return true }
 	t.Cleanup(func() { canElevateWithoutPrompt = orig })
 	log := filepath.Join(t.TempDir(), "log")
-	testutil.InstallFakeBinary(t, "pacman", "exit 0")
+	testutil.InstallFakeBinary(t, "pacman", `[ "$1" = "-Qu" ] && [ -e "`+log+`.behind" ] && echo "glibc 1 -> 2"; exit 0`)
 	testutil.InstallFakeBinary(t, "sudo", `echo "sudo $*" >> "`+log+`"; [ ! -e "`+log+`.fail" ]`)
 	testutil.InstallFakeBinary(t, "paru", `[ "$1" = "-S" ] && echo "paru $*" >> "`+log+`"; exit 0`)
 	plan, skipped := PlanUpgrade([]genvfile.LockedPackage{
@@ -223,6 +223,14 @@ func TestExecuteUpgrade_archFullUpgrade(t *testing.T) {
 	}
 	if len(out.Skipped) != 1 || out.Skipped[0].ID != "git" || !strings.HasPrefix(out.Skipped[0].Reason, UnattendedElevationReason) {
 		t.Fatalf("skipped %v", out.Skipped)
+	}
+	// After a failed full upgrade the database is newer than the system.
+	if err := os.WriteFile(log+".behind", nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out = ExecuteUpgrade(context.Background(), plan, nil, io.Discard, io.Discard, ApplyExecutionOptions{Unattended: true})
+	if got := ran(); got != "" || len(out.Skipped) != 2 {
+		t.Fatalf("partial upgrade: ran\n%s\n%v", got, out.Skipped)
 	}
 	// The database may be refreshed but the system not upgraded: stop there.
 	if err := os.WriteFile(log+".fail", nil, 0o600); err != nil {

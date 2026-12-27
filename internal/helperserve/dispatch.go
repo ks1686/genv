@@ -13,6 +13,8 @@ import (
 )
 
 func (s *Server) dispatch(ctx context.Context, peer uint32, req Request) Response {
+	// Both are written to the audit log, also when they are refused.
+	req.Op, req.Manager = capName(req.Op), capName(req.Manager)
 	resp := Response{V: ProtocolVersion, Op: req.Op}
 	pol, err := s.loadPolicy()
 	if err != nil {
@@ -300,6 +302,13 @@ func (s *Server) audit(uid uint32, op, result, reason string, detail any) error 
 		Reason: reason,
 		Detail: detail,
 	})
+}
+
+func capName(s string) string {
+	if len(s) > 64 {
+		return s[:64]
+	}
+	return s
 }
 
 func intersect(want, allow []string) []string {

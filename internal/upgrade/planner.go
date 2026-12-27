@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"slices"
 
 	"github.com/ks1686/genv/internal/adapter"
 	externalpkg "github.com/ks1686/genv/internal/external"
@@ -170,6 +171,7 @@ func RunUpgrade(ctx context.Context, opts UpgradeRunOptions) UpgradeRunResult {
 		ExternalMode: opts.ExternalMode, AcknowledgeExternal: opts.AcknowledgeExternal, Unattended: opts.Unattended,
 		SourceRoot: opts.SourceRoot,
 	})
+	execResult.Upgraded = append(execResult.Upgraded, alsoUpgraded(opts, execResult.Upgraded)...)
 	applyUpgradedVersions(opts.Lock, execResult.Upgraded)
 
 	result := UpgradeRunResult{
@@ -186,6 +188,32 @@ func RunUpgrade(ctx context.Context, opts UpgradeRunOptions) UpgradeRunResult {
 	}
 
 	return result
+}
+
+// alsoUpgraded returns tracked Arch packages that a full system upgrade changed
+// although the plan did not name them, so that their services are restarted too.
+func alsoUpgraded(opts UpgradeRunOptions, upgraded []genvfile.LockedPackage) (more []genvfile.LockedPackage) {
+	if opts.Unattended || opts.Lock == nil || !slices.ContainsFunc(opts.Plan.Actions, func(a resolver.UpgradeAction) bool {
+		return len(a.Before) > 0 || resolver.FullSystemUpgrade(a.Cmd)
+	}) {
+		return nil
+	}
+	versions, err := resolver.CallTimed(adapter.Pacman{}.ListInstalledVersions, resolver.DefaultLiveListTimeout)
+	if err != nil {
+		return nil
+	}
+	for _, lp := range opts.Lock.Packages {
+		if _, arch := adapter.ByName(lp.Manager).(adapter.FullSyncUpgrader); !arch || lp.InstalledVersion == "" {
+			continue
+		}
+		v := versions[lp.PkgName]
+		if v == "" || v == lp.InstalledVersion || slices.ContainsFunc(upgraded, func(u genvfile.LockedPackage) bool { return u.ID == lp.ID }) {
+			continue
+		}
+		lp.InstalledVersion = v
+		more = append(more, lp)
+	}
+	return more
 }
 
 func packagesForOutdated(packages []genvfile.LockedPackage, keepAll map[string]bool) []genvfile.LockedPackage {

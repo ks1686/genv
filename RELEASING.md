@@ -415,9 +415,9 @@ paru -S genv       # builds from source
 9. **Verify AUR** (on any Arch machine):
 
    ```bash
-   paru -Sy genv-bin && genv version   # pre-compiled
+   paru -Syu genv-bin && genv version   # pre-compiled
    # or
-   paru -Sy genv && genv version       # from source
+   paru -Syu genv && genv version       # from source
    ```
 
 ---

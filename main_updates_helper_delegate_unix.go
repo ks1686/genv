@@ -127,29 +127,12 @@ func helperAllows(allow helperpolicy.Summary, manager, pkg string) bool {
 }
 
 // helperUserOutput runs a read-only query as the calling user. Tests replace it.
+// helperPacmanOutdated lists outdated packages without touching the system
+// database. Refreshing that one alone would set up a partial upgrade.
+var helperPacmanOutdated = adapter.Checkupdates
+
 var helperUserOutput = func(ctx context.Context, name string, args ...string) ([]byte, error) {
 	return exec.CommandContext(ctx, name, args...).Output()
-}
-
-// pacmanOutdated lists outdated packages without touching the system database.
-// Refreshing that one without a full upgrade would set up a partial upgrade.
-// checkupdates (pacman-contrib) exits 2 when there is nothing to update.
-func pacmanOutdated(ctx context.Context) (map[string]bool, error) {
-	out, err := helperUserOutput(ctx, "checkupdates")
-	if err != nil {
-		var exitErr *exec.ExitError
-		if errors.As(err, &exitErr) && exitErr.ExitCode() == 2 {
-			return nil, nil
-		}
-		return nil, err
-	}
-	names := map[string]bool{}
-	for line := range strings.Lines(string(out)) {
-		if f := strings.Fields(line); len(f) > 0 {
-			names[f[0]] = true
-		}
-	}
-	return names, nil
 }
 
 // addSkips appends extra skips for packages the plan did not already skip.
@@ -230,12 +213,12 @@ func refreshIndexesViaHelper(ctx context.Context, logger *slog.Logger, spec *sch
 	}
 	if len(byManager["pacman"]) > 0 {
 		prep.pacmanChecked, prep.pacmanHold = true, pacmanHold(spec, lf, filters)
-		outdated, err := pacmanOutdated(callCtx)
+		outdated, err := helperPacmanOutdated(callCtx)
 		if err != nil {
 			report("pacman", helperserve.ResultFailed, "checkupdates (pacman-contrib): "+err.Error())
 		}
 		for _, lp := range byManager["pacman"] {
-			if outdated[lp.PkgName] {
+			if _, ok := outdated[lp.PkgName]; ok {
 				prep.extra = append(prep.extra, resolver.SkippedPackage{ID: lp.ID, Manager: lp.Manager, Reason: resolver.UnattendedElevationReason})
 			}
 		}
@@ -794,7 +777,12 @@ func writeHelperJournal(lockPath string, j helperJournal) error {
 		}
 		return nil
 	}
-	data, err := json.Marshal(j)
+	// genv v4.8.1 reads only a list, so the flag is written only while needed.
+	var content any = j.Requests
+	if j.Imported && legacyJournalExists() {
+		content = j
+	}
+	data, err := json.Marshal(content)
 	if err != nil {
 		return err
 	}
@@ -832,7 +820,8 @@ func legacyJournalExists() bool {
 // importLegacyPending adds this lock's entries from the v4.8.0 journal to its
 // own, once. The old entries had no From version, so the one in the lock stands
 // in. That works only before the lock changes. The old file is left alone unless
-// nothing else is in it, so a file that cannot be changed does no harm.
+// nothing else is in it, so a file that cannot be changed does no harm. One that
+// cannot be read is given up at once: read later, it could repeat a restart.
 func importLegacyPending(logger *slog.Logger, lf *genvfile.LockFile, lockPath string, j helperJournal) (helperJournal, error) {
 	if j.Imported || lockPath == "" || !legacyJournalExists() {
 		return j, nil
@@ -841,19 +830,23 @@ func importLegacyPending(logger *slog.Logger, lf *genvfile.LockFile, lockPath st
 	if err != nil {
 		return j, err
 	}
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return j, err
-	}
 	var old []struct {
 		Lock string `json:"lock"`
 		helperPending
 	}
-	if err := json.Unmarshal(data, &old); err != nil {
-		return j, fmt.Errorf("%s: %w", path, err)
+	data, unusable := os.ReadFile(path)
+	if unusable == nil {
+		unusable = json.Unmarshal(data, &old)
+	}
+	if unusable != nil {
+		old = nil
+		if logger != nil {
+			logger.Warn("updates.apply.helper_pending", slog.Any("err", unusable),
+				slog.String("reason", "requests left by genv v4.8.0 cannot be read; restart the services that use packages it upgraded"))
+		}
 	}
 	merged := helperJournal{Imported: true, Requests: slices.Clone(j.Requests)}
-	others := false
+	others := unusable != nil
 	for _, e := range old {
 		if e.Lock != lockPath {
 			others = true

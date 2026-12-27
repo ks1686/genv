@@ -267,6 +267,7 @@ exit 1`,
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			installFakeBinary(t, tc.bin, tc.script)
+			hideCheckupdates(t)
 			got, err := tc.list(tc.pkgNames)
 			if tc.wantError {
 				if err == nil {

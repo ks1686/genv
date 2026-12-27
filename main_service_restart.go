@@ -457,8 +457,7 @@ func filterUpgradePlanExcluding(upPlan upgrade.UpgradePlan, drop []string) upgra
 		if len(keep) == 0 {
 			continue
 		}
-		action.LPs = keep
-		filtered.Actions = append(filtered.Actions, action)
+		filtered.Actions = append(filtered.Actions, action.WithPackages(keep))
 	}
 	return filtered
 }

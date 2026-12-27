@@ -7,9 +7,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/ks1686/genv/internal/adapter"
 	"github.com/ks1686/genv/internal/genvfile"
 	"github.com/ks1686/genv/internal/plan"
 	"github.com/ks1686/genv/internal/resolver"
@@ -451,6 +453,12 @@ func TestBackgroundUpgradeDeferrals_filters_the_plan(t *testing.T) {
 	}
 	if filtered.Actions[0].LPs[0].ID != "curl" {
 		t.Errorf("remaining action = %+v, want curl", filtered.Actions[0].LPs)
+	}
+	// One command names both packages: the deferred one must leave it.
+	both := []genvfile.LockedPackage{{ID: "postgres", PkgName: "postgresql"}, {ID: "curl", PkgName: "curl"}}
+	mixed := upgrade.UpgradePlan{Actions: []resolver.UpgradeAction{{LPs: both, Mgr: adapter.Apt{}, Cmd: adapter.Apt{}.PlanUpgradeBatch([]string{"postgresql", "curl"})}}}
+	if a := filterUpgradePlanExcluding(mixed, deferred).Actions; len(a) != 1 || !slices.Equal(a[0].Cmd, adapter.Apt{}.PlanUpgrade("curl")) {
+		t.Errorf("mixed batch = %+v", a)
 	}
 	// Filtering must not mutate the caller's plan.
 	if len(upPlan.Actions) != 2 {

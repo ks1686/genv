@@ -30,12 +30,15 @@ const (
 	// deadline, so they can never use up the caller's slots.
 	maxUntrustedConns     = 4
 	untrustedReadDeadline = 2 * time.Second
-	updateLockName        = "update.lock"
+	updateLockName        = helperinstall.UpdateLockName
 	serveLockName         = helperinstall.ServeLockName
 	socketMode            = 0o666
 	readDeadline          = 60 * time.Second
 	writeDeadline         = 30 * time.Second
 )
+
+// refusalDelay slows down requests that change nothing. Tests set it to 0.
+var refusalDelay = time.Second
 
 // Config is the serve process configuration. Tests inject Layout.Root and fakes.
 type Config struct {
@@ -249,6 +252,14 @@ func (s *Server) handle(ctx context.Context, conn *net.UnixConn, deadline time.D
 	// Clear the framing deadline so long package upgrades are not cut off.
 	_ = conn.SetDeadline(time.Time{})
 	resp := s.dispatch(ctx, uid, req)
+	if !resp.OK || resp.Result == ResultDeferred {
+		// Such requests cost nothing but add a line to the audit log, so a
+		// caller must not be able to send them quickly.
+		select {
+		case <-ctx.Done():
+		case <-time.After(refusalDelay):
+		}
+	}
 	_ = conn.SetWriteDeadline(time.Now().Add(writeDeadline))
 	_ = writeResponse(conn, resp)
 }
@@ -286,7 +297,12 @@ func defaultRun(ctx context.Context, argv []string) error {
 	// Do not use CommandContext: cancelling the serve context must not
 	// SIGKILL apt/dpkg/pacman/dnf mid-transaction.
 	cmd := exec.Command(argv[0], argv[1:]...)
-	cmd.Env = []string{"PATH=/usr/sbin:/usr/bin:/sbin:/bin", "LANG=C"}
+	cmd.Env = []string{
+		"PATH=/usr/sbin:/usr/bin:/sbin:/bin", "LANG=C",
+		// Nobody can answer a question here. Which services restart is up to
+		// the policy and the packages, not to needrestart.
+		"DEBIAN_FRONTEND=noninteractive", "NEEDRESTART_MODE=l",
+	}
 	// Its own process group: a signal to the helper must not reach it.
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	if err := cmd.Run(); err != nil {

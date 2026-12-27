@@ -2,6 +2,7 @@ package adapter
 
 import (
 	"os"
+	"os/exec"
 	"strings"
 	"testing"
 )
@@ -281,5 +282,31 @@ func TestArchListOutdated_checkupdates(t *testing.T) {
 	installFakeBinary(t, "checkupdates", "exit 1")
 	if _, err := (Pacman{}).ListOutdated([]string{"git"}); err == nil {
 		t.Fatal("a failed check looked like no updates")
+	}
+}
+
+// hideCheckupdates keeps a test on an Arch host from asking the real one.
+func hideCheckupdates(t *testing.T) {
+	t.Helper()
+	orig := lookPath
+	t.Cleanup(func() { lookPath = orig })
+	lookPath = func(name string) (string, error) {
+		if name == "checkupdates" {
+			return "", exec.ErrNotFound
+		}
+		return orig(name)
+	}
+}
+
+func TestSystemBehindDatabase(t *testing.T) {
+	for script, want := range map[string]bool{
+		"exit 1":                             false,
+		`echo "git 1 -> 2 [ignored]"`:        false,
+		`echo "git 1 -> 2"; echo "x 1 -> 2"`: true,
+	} {
+		installFakeBinary(t, "pacman", script)
+		if got, err := SystemBehindDatabase(); err != nil || got != want {
+			t.Errorf("%s: %v %v", script, got, err)
+		}
 	}
 }

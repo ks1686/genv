@@ -155,11 +155,12 @@ func updatesCheckJSON(plan upgrade.UpgradePlan, filters output.UpgradeFilters) i
 		Command: "updates check",
 		OK:      true,
 		Data: output.UpgradeResult{
-			DryRun:  true,
-			Refresh: refreshBatches(plan.Refresh),
-			Batches: batches,
-			Skipped: upgradeSkippedEntries(plan.Skipped),
-			Filters: filters,
+			DryRun:   true,
+			Refresh:  refreshBatches(plan.Refresh),
+			Batches:  batches,
+			Skipped:  upgradeSkippedEntries(plan.Skipped),
+			Warnings: plan.Warnings,
+			Filters:  filters,
 		},
 	})
 }

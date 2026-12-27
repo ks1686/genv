@@ -3,6 +3,7 @@ package upgrade
 import (
 	"bytes"
 	"context"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -619,5 +620,20 @@ func TestBuildUpgradePlan_archWithoutCheckupdates(t *testing.T) {
 		if (len(plan.Actions) == 1) != full || len(plan.Refresh) != 0 || !strings.Contains(strings.Join(plan.Warnings, " "), "pacman-contrib") {
 			t.Fatalf("full=%v: %+v", full, plan)
 		}
+	}
+}
+
+// A full Arch upgrade for one package changes the others as well.
+func TestRunUpgrade_archReportsOtherTrackedPackages(t *testing.T) {
+	testutil.InstallFakeBinary(t, "pacman", `[ "$1" = "-Q" ] && printf "git 2\\nnginx 2\\njq 1\\n"; exit 0`)
+	testutil.InstallFakeBinary(t, "sudo", "exit 0")
+	lp := func(id string) genvfile.LockedPackage {
+		return genvfile.LockedPackage{ID: id, Manager: "pacman", PkgName: id, InstalledVersion: "1"}
+	}
+	lock := &genvfile.LockFile{Packages: []genvfile.LockedPackage{lp("git"), lp("nginx"), lp("jq")}}
+	actions, _ := resolver.PlanUpgrade(lock.Packages[:1])
+	got := RunUpgrade(context.Background(), UpgradeRunOptions{Plan: UpgradePlan{Actions: actions}, Lock: lock, Stdout: io.Discard, Stderr: io.Discard})
+	if len(got.Errors) != 0 || len(got.Upgraded) != 2 || got.Upgraded[1].ID != "nginx" || lock.Packages[1].InstalledVersion != "2" || lock.Packages[2].InstalledVersion != "1" {
+		t.Fatalf("%+v %+v", got, lock.Packages)
 	}
 }

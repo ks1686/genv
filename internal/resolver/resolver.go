@@ -362,23 +362,44 @@ func PlanUpgrade(packages []genvfile.LockedPackage) (plan []UpgradeAction, skipp
 
 	for _, name := range order {
 		g := groups[name]
-		var before []string
-		if full, ok := g.mgr.(adapter.FullSyncUpgrader); ok {
-			before = full.PlanFullSync()
-		}
-		if batcher, ok := g.mgr.(adapter.BatchUpgrader); ok && len(g.lps) > 1 {
-			pkgNames := make([]string, len(g.lps))
-			for i, lp := range g.lps {
-				pkgNames[i] = lp.PkgName
-			}
-			plan = append(plan, UpgradeAction{LPs: g.lps, Mgr: g.mgr, Before: before, Cmd: batcher.PlanUpgradeBatch(pkgNames)})
+		if _, ok := g.mgr.(adapter.BatchUpgrader); ok {
+			plan = append(plan, upgradeActionFor(g.mgr, g.lps))
 			continue
 		}
 		for _, lp := range g.lps {
-			plan = append(plan, UpgradeAction{LPs: []genvfile.LockedPackage{lp}, Mgr: g.mgr, Before: before, Cmd: g.mgr.PlanUpgrade(lp.PkgName)})
+			plan = append(plan, upgradeActionFor(g.mgr, []genvfile.LockedPackage{lp}))
 		}
 	}
 	return plan, skipped
+}
+
+// upgradeActionFor plans one command for lps, which mgr must be able to upgrade
+// together.
+func upgradeActionFor(mgr adapter.Adapter, lps []genvfile.LockedPackage) UpgradeAction {
+	a := UpgradeAction{LPs: lps, Mgr: mgr}
+	if full, ok := mgr.(adapter.FullSyncUpgrader); ok {
+		a.Before = full.PlanFullSync()
+	}
+	if batcher, ok := mgr.(adapter.BatchUpgrader); ok && len(lps) > 1 {
+		names := make([]string, len(lps))
+		for i, lp := range lps {
+			names[i] = lp.PkgName
+		}
+		a.Cmd = batcher.PlanUpgradeBatch(names)
+	} else {
+		a.Cmd = mgr.PlanUpgrade(lps[0].PkgName)
+	}
+	return a
+}
+
+// WithPackages returns the action for only some of its packages. The command is
+// planned again, because it names every package.
+func (a UpgradeAction) WithPackages(lps []genvfile.LockedPackage) UpgradeAction {
+	if a.External != nil || a.Mgr == nil || len(lps) == 0 || len(lps) == len(a.LPs) {
+		a.LPs = lps
+		return a
+	}
+	return upgradeActionFor(a.Mgr, lps)
 }
 
 // lookupAdapter resolves a manager name to its adapter. It is a var so tests
@@ -518,9 +539,17 @@ func ExecuteUpgrade(ctx context.Context, plan []UpgradeAction, stdin io.Reader, 
 				}
 				continue
 			}
-			// Without a refresh this installs nothing newer than the last full
-			// upgrade, apart from the AUR packages themselves.
-			before = nil
+			if len(before) > 0 {
+				// Without the full upgrade first, only AUR packages may change. A
+				// system that is behind its own database would be upgraded partially.
+				if behind, err := adapter.SystemBehindDatabase(); err != nil || behind {
+					for _, lp := range a.LPs {
+						out.Skipped = append(out.Skipped, SkippedPackage{ID: lp.ID, Manager: lp.Manager, Reason: UnattendedElevationReason + fullSystemReason})
+					}
+					continue
+				}
+				before = nil
+			}
 			argv = withNoninteractiveSudo(argv)
 			if skipUnattendedElevation(true, argv) {
 				out.Skipped = append(out.Skipped, skippedElevation(a.LPs, argv)...)

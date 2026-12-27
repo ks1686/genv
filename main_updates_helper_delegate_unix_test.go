@@ -496,13 +496,10 @@ func TestHelperDelegation_pacman(t *testing.T) {
 		versions["nginx"], versions["yay-pkg"] = "2", "2"
 		return helperserve.Response{OK: true, Result: helperserve.ResultApplied}, nil
 	})
-	origOut := helperUserOutput
-	t.Cleanup(func() { helperUserOutput = origOut })
-	helperUserOutput = func(_ context.Context, name string, _ ...string) ([]byte, error) {
-		if name != "checkupdates" {
-			t.Errorf("ran %s", name)
-		}
-		return []byte("glibc 1 -> 2\nnginx 1 -> 2\n"), nil
+	origOutdated := helperPacmanOutdated
+	t.Cleanup(func() { helperPacmanOutdated = origOutdated })
+	helperPacmanOutdated = func(context.Context) (map[string]string, error) {
+		return map[string]string{"glibc": "2", "nginx": "2"}, nil
 	}
 	lf := &genvfile.LockFile{SchemaVersion: "8", Packages: []genvfile.LockedPackage{
 		{ID: "nginx", Manager: "pacman", PkgName: "nginx", InstalledVersion: "1"},
@@ -741,8 +738,19 @@ func TestReconcileHelperRequests_v481Journal(t *testing.T) {
 		t.Fatal(err)
 	}
 	lf, _ := aptLock("nginx")
-	if up, settled := reconcileHelperRequests(context.Background(), nil, lf, "/a.lock", nil); len(up) != 1 || len(settled) != 1 {
+	up, settled := reconcileHelperRequests(context.Background(), nil, lf, "/a.lock", nil)
+	if len(up) != 1 || len(settled) != 1 {
 		t.Fatalf("%v %v", up, settled)
+	}
+	// Repaired later, the old journal must not bring a settled request back.
+	settleHelperRequests(nil, "/a.lock", settled, nil)
+	old := `[{"lock":"/a.lock","id":"nginx","manager":"apt","pkgName":"nginx","sentAt":"` + time.Now().UTC().Format(time.RFC3339) + `"}]`
+	if err := os.WriteFile(filepath.Join(dir, "updates-helper-pending.json"), []byte(old), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	lf.Packages[0].InstalledVersion = "1"
+	if up, _ := reconcileHelperRequests(context.Background(), nil, lf, "/a.lock", nil); len(up) != 0 {
+		t.Fatalf("settled request came back: %v", up)
 	}
 }
 
@@ -762,6 +770,15 @@ func TestReconcileHelperRequests_slowQueries(t *testing.T) {
 	var pending []helperPending
 	for _, id := range ids {
 		pending = append(pending, helperPending{ID: id, Manager: "apt", PkgName: id, From: "1", SentAt: time.Now()})
+	}
+	if err := writeHelperPending("/a.lock", pending); err != nil {
+		t.Fatal(err)
+	}
+	// genv v4.8.1 must be able to read it after a rollback.
+	path, _ := helperPendingPath("/a.lock")
+	var list []helperPending
+	if data, err := os.ReadFile(path); err != nil || json.Unmarshal(data, &list) != nil || len(list) != len(ids) {
+		t.Fatalf("not a plain list: %s %v", data, err)
 	}
 	if err := writeHelperPending("/a.lock", pending); err != nil {
 		t.Fatal(err)

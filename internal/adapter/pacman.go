@@ -3,8 +3,11 @@ package adapter
 import (
 	"context"
 	"errors"
+	"maps"
 	"os/exec"
 	"strings"
+	"sync"
+	"time"
 )
 
 // Pacman is the adapter for pacman, the Arch Linux official-repository package
@@ -130,6 +133,19 @@ func (Pacman) ListOutdated(pkgNames []string) (map[string]string, error) {
 	return intersectNameMap(out, pkgNames), nil
 }
 
+// SystemBehindDatabase reports whether the pacman database already lists newer
+// versions than the installed ones, for example after a failed full upgrade.
+// Installing a package then is a partial upgrade.
+func SystemBehindDatabase() (bool, error) {
+	lines, err := runPacmanQuOutput("pacman", "-Qu")
+	for _, line := range lines {
+		if !strings.HasSuffix(line, "[ignored]") {
+			return true, err
+		}
+	}
+	return false, err
+}
+
 // HasCheckupdates reports whether pacman-contrib's checkupdates is installed.
 func HasCheckupdates() bool {
 	_, err := lookPath("checkupdates")
@@ -144,15 +160,36 @@ func listRepoOutdated(cmd string) (map[string]string, error) {
 		lines, err := runPacmanQuOutput(cmd, "-Qu")
 		return parsePacmanQuLines(lines), err
 	}
-	out, err := runProbe("checkupdates")
+	return Checkupdates(context.Background())
+}
+
+var checkupdatesCache struct {
+	sync.Mutex
+	path string
+	at   time.Time
+	out  map[string]string
+}
+
+// Checkupdates lists newer repository versions by package name. The answer is
+// kept for a minute, because one run asks for pacman, paru, yay and the helper.
+func Checkupdates(ctx context.Context) (map[string]string, error) {
+	path, err := lookPath("checkupdates")
 	if err != nil {
-		var exitErr *exec.ExitError
-		if errors.As(err, &exitErr) && exitErr.ExitCode() == 2 {
-			return map[string]string{}, nil // nothing to update
-		}
 		return nil, err
 	}
-	return parsePacmanQuLines(trimmedNonEmptyLines(string(out))), nil
+	c := &checkupdatesCache
+	c.Lock()
+	defer c.Unlock()
+	if c.path == path && time.Since(c.at) < time.Minute {
+		return maps.Clone(c.out), nil
+	}
+	out, err := runProbeContext(ctx, "checkupdates")
+	var exitErr *exec.ExitError
+	if err != nil && (!errors.As(err, &exitErr) || exitErr.ExitCode() != 2) { // 2: nothing to update
+		return nil, err
+	}
+	c.path, c.at, c.out = path, time.Now(), parsePacmanQuLines(trimmedNonEmptyLines(string(out)))
+	return maps.Clone(c.out), nil
 }
 
 // listAUROutdated adds what the AUR helper cmd knows to the repository updates.
