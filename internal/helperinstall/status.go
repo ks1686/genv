@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"io"
 	"os"
 
 	"github.com/ks1686/genv/internal/helperpolicy"
@@ -45,17 +44,7 @@ func inspect(ctx context.Context, cfg RunConfig) Status {
 		{name: "binary", dir: l.BinaryDir, file: l.BinaryFile, want: fileWant(uid, gid, 0o755), max: 256 << 20, check: func(b []byte, c *Component) {
 			sum := sha256.Sum256(b)
 			st.BinarySHA256 = hex.EncodeToString(sum[:])
-			st.InstalledVersion = readVersion(b)
-			st.VersionRelation = versionRelation(st.InstalledVersion, cfg.RunningVersion)
-			if cfg.OpenExe != nil {
-				if f, err := cfg.OpenExe(); err == nil {
-					rb, rerr := io.ReadAll(f)
-					if rerr == nil {
-						rsum := sha256.Sum256(rb)
-						st.BinaryMatchesRunning = hex.EncodeToString(rsum[:]) == st.BinarySHA256
-					}
-				}
-			}
+			st.InstalledVersion, st.VersionRelation, st.BinaryMatchesRunning = compareBinary(b, cfg)
 		}},
 		{name: "unit", dir: l.UnitDir, file: l.UnitFile, want: fileWant(uid, gid, 0o644), max: 1 << 20, check: func(b []byte, c *Component) {
 			if string(b) != string(unitBytes(l.OS)) {

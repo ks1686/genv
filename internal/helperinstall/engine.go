@@ -311,7 +311,7 @@ func RunUninstall(ctx context.Context, cfg RunConfig, purge bool) (int, Report) 
 		return 4, Report{}
 	}
 	lock, createdLockDir, code, err := holdLock(cfg, false)
-	if errors.Is(err, errLockDirAbsent) && lockDirMissingButInstalled(cfg) {
+	if errors.Is(err, errLockDirAbsent) && lockDirMissingButInstalled(cfg, purge) {
 		// The Darwin lock directory is the policy directory. Files can
 		// remain after it is deleted. Recreate it under the same checks
 		// as install, then remove it once the lock is gone.
@@ -330,6 +330,9 @@ func RunUninstall(ctx context.Context, cfg RunConfig, purge bool) (int, Report) 
 	defer func() {
 		if !released {
 			_ = lock.Release(removeLock)
+			if createdLockDir {
+				_ = removeEmptyDir(cfg.Layout, filepath.Dir(cfg.Layout.LockFile), cfg.TrustedUID, cfg.TrustedGID)
+			}
 		}
 	}()
 	if afterLock != nil {
@@ -337,13 +340,13 @@ func RunUninstall(ctx context.Context, cfg RunConfig, purge bool) (int, Report) 
 	}
 	if cfg.Supervisor != nil {
 		if err := cfg.Supervisor.DeactivateAndForget(ctx); err != nil {
-			removeLock = false
+			removeLock = createdLockDir // nobody else can hold a lock made just now
 			say(cfg.err(), "genv updates helper uninstall: %v\n", err)
 			return 4, Report{}
 		}
 		st, err := cfg.Supervisor.Inspect(ctx)
 		if err != nil || st.Active {
-			removeLock = false
+			removeLock = createdLockDir // nobody else can hold a lock made just now
 			if err != nil {
 				say(cfg.err(), "genv updates helper uninstall: %v\n", err)
 			} else {
@@ -415,9 +418,18 @@ var errLockDirAbsent = errors.New("lock directory is absent")
 // lockDirMissingButInstalled is true when the lock directory is also the
 // policy directory and a helper file is still on disk. Linux keeps the lock
 // in /run, so a missing lock directory there is left as nothing to remove.
-func lockDirMissingButInstalled(cfg RunConfig) bool {
+// An earlier uninstall removes that directory but keeps the logs, so a purge
+// counts them too.
+func lockDirMissingButInstalled(cfg RunConfig, purge bool) bool {
 	if filepath.Dir(cfg.Layout.LockFile) != cfg.Layout.PolicyDir {
 		return false
+	}
+	if purge {
+		for _, log := range logFiles(cfg.Layout) {
+			if _, err := os.Lstat(cfg.Layout.abs(log)); !os.IsNotExist(err) {
+				return true
+			}
+		}
 	}
 	return helperArtifactsPresent(cfg.Layout)
 }
@@ -512,7 +524,7 @@ func applyInstall(ctx context.Context, cfg RunConfig, pol helperpolicy.Validated
 	}
 	existingBin, _ := securefs.ReadFileVerifiedFrom(l.fsRoot(), l.rel(filepath.Join(l.BinaryDir, l.BinaryFile)), fileWant(uid, gid, 0o755), 256<<20)
 	if len(existingBin) > 0 {
-		rel := versionRelation(readVersion(existingBin), cfg.RunningVersion)
+		_, rel, _ := compareBinary(existingBin, cfg)
 		if rel == "downgrade" || rel == "differs" {
 			rep.Warnings = append(rep.Warnings, rel)
 		}
@@ -634,7 +646,8 @@ func installedBinaryRelation(cfg RunConfig) string {
 	if err != nil || len(existing) == 0 {
 		return ""
 	}
-	return versionRelation(readVersion(existing), cfg.RunningVersion)
+	_, rel, _ := compareBinary(existing, cfg)
+	return rel
 }
 
 func actionOf(res securefs.Result) Action {
@@ -738,6 +751,12 @@ func removeAll(ctx context.Context, cfg RunConfig, purge bool) (Report, []string
 		return rep, nil, err
 	}
 	rep.Kept = append(rep.Kept, kept...)
+	// Before the manifest goes: a failure here leaves it for the next attempt.
+	notes, err := audit(l, uid, gid, purge)
+	rep.Notes = append(rep.Notes, notes...)
+	if err != nil {
+		return rep, nil, err
+	}
 	created, _ := readCreatedManifest(l, uid, gid)
 	if _, _, err := removeIdentified(l, l.PolicyDir, l.CreatedFile, uid, gid, func(b []byte) (bool, string) {
 		if createdManifestOK(l, b) {
@@ -747,11 +766,6 @@ func removeAll(ctx context.Context, cfg RunConfig, purge bool) (Report, []string
 	}); err != nil {
 		return rep, nil, err
 	}
-	note, err := audit(l, uid, gid, purge)
-	if err != nil {
-		return rep, nil, err
-	}
-	rep.Notes = append(rep.Notes, note)
 	return rep, created, nil
 }
 
@@ -878,6 +892,10 @@ func removeOne(l Layout, dirPath, name string, uid, gid uint32, match func([]byt
 			if n == name || n == l.CreatedFile || strings.HasPrefix(n, ".") {
 				continue
 			}
+			// On macOS both live here. They are removed, or reported, later.
+			if p := filepath.Join(dirPath, n); p == l.LockFile || p == l.RuntimeDir {
+				continue
+			}
 			kept = append(kept, l.Path(dirPath, n)+" (unrelated)")
 		}
 	}
@@ -962,32 +980,60 @@ func removeEmptyDir(l Layout, path string, uid, gid uint32) error {
 	return pd.RemoveEmptyChild(filepath.Base(path))
 }
 
-func audit(l Layout, uid, gid uint32, purge bool) (string, error) {
-	abs := l.abs(l.AuditLog)
-	st, err := os.Lstat(abs)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return "no audit log at " + abs, nil
+// logFiles lists the logs that only a purge removes.
+func logFiles(l Layout) []string {
+	if l.StderrLog == "" {
+		return []string{l.AuditLog}
+	}
+	return []string{l.AuditLog, l.StderrLog}
+}
+
+func audit(l Layout, uid, gid uint32, purge bool) ([]string, error) {
+	var notes []string
+	removed := false
+	for _, log := range logFiles(l) {
+		what := "audit log"
+		if log != l.AuditLog {
+			what = "error log"
 		}
-		return "", err
+		abs := l.abs(log)
+		st, err := os.Lstat(abs)
+		if err != nil {
+			if !os.IsNotExist(err) {
+				return notes, err
+			}
+			if log == l.AuditLog {
+				notes = append(notes, "no audit log at "+abs)
+			}
+			continue
+		}
+		if !purge {
+			notes = append(notes, what+" kept: "+abs)
+			continue
+		}
+		if !st.Mode().IsRegular() || ownerUID(st) != uid {
+			notes = append(notes, "kept: "+abs+" (not the "+what+")")
+			continue
+		}
+		if err := removeLog(l, log, uid, gid); err != nil {
+			return notes, err
+		}
+		notes = append(notes, "removed "+what+" "+abs)
+		removed = true
 	}
-	if !purge {
-		return "audit log kept: " + abs, nil
+	if removed {
+		_ = removeEmptyDir(l, filepath.Dir(l.AuditLog), uid, gid)
 	}
-	if !st.Mode().IsRegular() || ownerUID(st) != uid {
-		return "kept: " + abs + " (not the audit log)", nil
-	}
-	parent := filepath.Dir(l.AuditLog)
-	d, err := openShared(l, parent, uid, gid)
+	return notes, nil
+}
+
+func removeLog(l Layout, log string, uid, gid uint32) error {
+	d, err := openShared(l, filepath.Dir(log), uid, gid)
 	if err != nil {
-		return "", err
+		return err
 	}
 	defer func() { _ = d.Close() }()
-	if err := d.Remove(filepath.Base(l.AuditLog)); err != nil {
-		return "", err
-	}
-	_ = removeEmptyDir(l, parent, uid, gid)
-	return "removed audit log " + abs, nil
+	return d.Remove(filepath.Base(log))
 }
 
 func owned(l Layout, dir, name string, uid uint32) bool {
