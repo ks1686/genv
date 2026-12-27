@@ -1,0 +1,36 @@
+# GitHub runs this project's tests, on systems GitLab has no runner for. GitLab copies
+# every branch there; this job waits for the result and shows it on the merge request.
+github-tests:
+  tags: [geekom]
+  image: python:3.14-alpine
+  timeout: 90m
+  interruptible: true
+  variables: {GIT_STRATEGY: none}
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+  script:
+    - |
+      cat > /tmp/wait.py <<'WAIT'
+      import json, os, sys, time, urllib.error, urllib.request
+      sha = os.environ["CI_COMMIT_SHA"]
+      url = f"https://api.github.com/repos/ks1686/genv/actions/runs?per_page=100&head_sha={sha}"
+      end, last = time.time() + 85 * 60, None
+      while time.time() < end:
+          time.sleep(20 if last is None else 120)  # without a login GitHub allows 60 requests an hour
+          try:
+              with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "gitlab-ci"}), timeout=30) as r:
+                  runs = json.load(r)["workflow_runs"]
+          except (OSError, ValueError) as e:
+              print("GitHub did not answer, trying again:", e, flush=True)
+              last = last or []
+              continue
+          state = sorted((x["name"], x["conclusion"] or x["status"], x["html_url"]) for x in runs)
+          if state != last:
+              print(*(" ".join(s) for s in state) if state else ["waiting for GitHub to get this commit"], sep="\n", flush=True)
+          if runs and state == last and all(x["status"] == "completed" for x in runs):
+              bad = [x["name"] for x in runs if x["conclusion"] not in ("success", "skipped", "neutral")]
+              sys.exit("failed on GitHub: " + ", ".join(bad) if bad else 0)
+          last = state
+      sys.exit("no result from GitHub in time")
+      WAIT
+    - python3 -u /tmp/wait.py

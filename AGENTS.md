@@ -2,7 +2,7 @@
 
 ## Where to push
 
-The main copy of this repository is `https://gitlab.peapod.fyi/ks1686/genv`. GitHub is a mirror that also builds the releases and hosts the downloads. Push commits and tags to GitLab, never to GitHub: a commit made only on GitHub stops the mirror.
+The main copy of this repository is `https://gitlab.peapod.fyi/ks1686/genv`. GitHub is a mirror that also builds the releases and hosts the downloads. Push commits and tags to GitLab, never to GitHub: a commit made only on GitHub stops the mirror. Every branch is copied too. A GitLab merge request runs `github-tests`, which waits for GitHub's result on that commit; merge only when it passes.
 
 ## Project Overview
 
