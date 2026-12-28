@@ -12,7 +12,7 @@ github-tests:
     - |
       cat > /tmp/wait.py <<'WAIT'
       import json, os, sys, time, urllib.error, urllib.request
-      sha = os.environ["CI_COMMIT_SHA"]
+      sha, branch = os.environ["CI_COMMIT_SHA"], os.environ["CI_MERGE_REQUEST_SOURCE_BRANCH_NAME"]
       url = f"https://api.github.com/repos/ks1686/genv/actions/runs?per_page=100&head_sha={sha}"
       need = {"CI", "Integration Tests", "Regression"}  # the workflows that run on every push
       end, last = time.time() + 85 * 60, None
@@ -25,13 +25,14 @@ github-tests:
               print("GitHub did not answer, trying again:", e, flush=True)
               last = last or []
               continue
-          # One commit can have several runs of a workflow; the newest one counts.
+          # One commit can also have manual runs, or runs for another branch. The newest push run counts.
+          runs = [x for x in runs if x["event"] == "push" and x["head_branch"] == branch]
           runs = list({x["name"]: x for x in sorted(runs, key=lambda x: x["id"])}.values())
           state = sorted((x["name"], x["conclusion"] or x["status"], x["html_url"]) for x in runs)
           if state != last:
               print(*(" ".join(s) for s in state) if state else ["waiting for GitHub to get this commit"], sep="\n", flush=True)
           if need <= {x["name"] for x in runs} and state == last and all(x["status"] == "completed" for x in runs):
-              bad = [x["name"] for x in runs if x["conclusion"] not in ("success", "skipped", "neutral")]
+              bad = [x["name"] for x in runs if x["conclusion"] not in (("success",) if x["name"] in need else ("success", "skipped", "neutral"))]
               sys.exit("failed on GitHub: " + ", ".join(bad) if bad else 0)
           last = state
       sys.exit("no result from GitHub in time")
