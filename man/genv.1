@@ -1,4 +1,4 @@
-.TH GENV 1 "December 2026" "genv 4.8.2" "User Commands"
+.TH GENV 1 "December 2026" "genv 4.8.3" "User Commands"
 .SH NAME
 genv \\- global environment manager
 .SH SYNOPSIS
@@ -67,7 +67,7 @@ write sudoers. Confirmation for install is a TTY prompt or both
 .B \-\-policy\-sha256
 and
 .B \-\-binary\-sha256.
-Uninstall keeps the audit log unless
+Uninstall keeps the audit log and, on macOS, the error log unless
 .B \-\-purge
 is set. With autoApply, the per-user timer may ask an enabled helper
 to refresh the apt index and upgrade allowlisted packages. A pacman request is a

@@ -54,7 +54,7 @@ func printHelperUsage() {
 	fPrintln(os.Stderr, "subcommands:")
 	fPrintln(os.Stderr, "  status              Show whether the privileged helper is installed")
 	fPrintln(os.Stderr, "  install --policy F  Install helper files (root, confirmed); does not enable")
-	fPrintln(os.Stderr, "  uninstall           Remove helper files; keep the audit log unless --purge")
+	fPrintln(os.Stderr, "  uninstall           Remove helper files; keep its logs unless --purge")
 	fPrintln(os.Stderr, "  policy check F      Validate a helper policy without writing")
 	fPrintln(os.Stderr, "  serve --policy F    Run the privileged socket daemon (root; unit/plist ExecStart)")
 	fPrintln(os.Stderr, "  enable              Enable and start the helper service (root)")
@@ -223,7 +223,7 @@ func updatesHelperInstallCmd(args []string) int {
 
 func updatesHelperUninstallCmd(args []string) int {
 	fs := flag.NewFlagSet("updates helper uninstall", flag.ContinueOnError)
-	purge := fs.Bool("purge", false, "also remove the audit log")
+	purge := fs.Bool("purge", false, "also remove the audit log and, on macOS, the error log")
 	fs.Usage = func() {
 		fPrintln(os.Stderr, "usage: genv updates helper uninstall [--purge]")
 		fs.PrintDefaults()

@@ -304,7 +304,7 @@ func RunDisable(ctx context.Context, cfg RunConfig) (int, Report) {
 	return 0, Report{State: StateInactive}
 }
 
-// RunUninstall removes helper files. The audit log is kept unless purge is set.
+// RunUninstall removes helper files. The logs are kept unless purge is set.
 func RunUninstall(ctx context.Context, cfg RunConfig, purge bool) (int, Report) {
 	if cfg.EUID != 0 {
 		say(cfg.err(), "genv updates helper uninstall: not root\n")
@@ -990,6 +990,12 @@ func logFiles(l Layout) []string {
 
 func audit(l Layout, uid, gid uint32, purge bool) ([]string, error) {
 	var notes []string
+	// The helper never writes through a link here, so what is behind one is not its log.
+	if dir := l.abs(filepath.Dir(l.AuditLog)); purge {
+		if st, err := os.Lstat(dir); err == nil && !st.IsDir() {
+			return []string{"logs kept: " + dir + " is not a directory"}, nil
+		}
+	}
 	removed := false
 	for _, log := range logFiles(l) {
 		what := "audit log"
@@ -1027,8 +1033,10 @@ func audit(l Layout, uid, gid uint32, purge bool) ([]string, error) {
 	return notes, nil
 }
 
+// removeLog opens the directory with EnsureDir because, unlike OpenDir, it
+// refuses a link as the last component.
 func removeLog(l Layout, log string, uid, gid uint32) error {
-	d, err := openShared(l, filepath.Dir(log), uid, gid)
+	d, _, err := securefs.EnsureDir(l.fsRoot(), l.rel(filepath.Dir(log)), dirWant(uid, gid, false))
 	if err != nil {
 		return err
 	}

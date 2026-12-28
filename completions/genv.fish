@@ -193,7 +193,7 @@ complete -c genv -n '__fish_genv_seen_sub updates helper' -l json -d 'Emit machi
 complete -c genv -n '__fish_genv_seen_sub updates helper' -l policy -d 'Helper policy file' -r
 complete -c genv -n '__fish_genv_seen_sub updates helper' -l policy-sha256 -d 'SHA-256 of the policy file'
 complete -c genv -n '__fish_genv_seen_sub updates helper' -l binary-sha256 -d 'SHA-256 of this genv binary'
-complete -c genv -n '__fish_genv_seen_sub updates helper' -l purge -d 'Also remove the audit log'
+complete -c genv -n '__fish_genv_seen_sub updates helper' -l purge -d 'Also remove the helper logs'
 complete -c genv -n '__fish_genv_at_subcommand updates check preflight start stop status helper' -f -a check -d 'Plan available updates for genv-tracked packages only'
 complete -c genv -n '__fish_genv_at_subcommand updates check preflight start stop status' -f -a start -d 'Register the managed background updates checker'
 complete -c genv -n '__fish_genv_at_subcommand updates check preflight start stop status' -f -a stop -d 'Stop and unregister the managed background updates checker'

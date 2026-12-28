@@ -2,12 +2,13 @@
 
 All notable changes to this project will be documented in this file.
 
-## Unreleased
+## v4.8.3 - 2026-12-27
 
 ### Fixed
 
 - Privileged update helper on macOS, found by running it as a real launchd service:
   - `helper uninstall --purge` also works after an earlier `helper uninstall`. It did nothing then and left the audit log. It now removes the helper's error log as well.
+  - `helper uninstall --purge` leaves the logs alone if `/var/log/genv` is a link to another directory (also on Linux).
   - `helper uninstall` no longer reports its own lock file and runtime directory as unrelated files that it kept.
 - `genv updates helper status` no longer says that the installed helper differs from this genv when both are the same release build.
 

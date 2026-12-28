@@ -204,7 +204,7 @@ _genv() {
 						'--policy=[Helper policy file]:path:_files' \
 						'--policy-sha256=[SHA-256 of the policy file]' \
 						'--binary-sha256=[SHA-256 of this genv binary]' \
-						'--purge[Also remove the audit log]'
+						'--purge[Also remove the helper logs]'
 					;;
 				esac
 				;;

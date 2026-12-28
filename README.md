@@ -4,7 +4,7 @@ Track, sync, and reproduce your software environment across **macOS**, **Windows
 
 `genv` is a thin layer over the package managers you already use. Desired state lives in one git-friendly `genv.json`. Applied state lives in a machine-local lock file. Run `genv apply` and the machine matches the spec.
 
-**Current release:** [latest](https://github.com/ks1686/genv/releases/latest) (v4.8.2): schema **v10** local module composition, verified dependency-aware service changes, and `genv service restart`. v4.8.0 adds an opt-in privileged helper for unattended `pacman`/`apt`/`dnf` upgrades, and `genv updates preflight`; v4.8.1 fixes that helper. v4.7.6 installs an external archive that contains an unused hard link or symlink next to the binary. Schema **v8** portable multi-target configs and schema **v9** external releases remain supported.
+**Current release:** [latest](https://github.com/ks1686/genv/releases/latest) (v4.8.3): schema **v10** local module composition, verified dependency-aware service changes, and `genv service restart`. v4.8.0 adds an opt-in privileged helper for unattended `pacman`/`apt`/`dnf` upgrades, and `genv updates preflight`; v4.8.1 fixes that helper. v4.7.6 installs an external archive that contains an unused hard link or symlink next to the binary. Schema **v8** portable multi-target configs and schema **v9** external releases remain supported.
 
 ```bash
 genv add git                          # track + install
@@ -31,7 +31,7 @@ genv map --target arch                # assist-only manager suggestions
 **Linux x86-64 example** (replace the version to match [Releases](https://github.com/ks1686/genv/releases/latest)):
 
 ```bash
-curl -Lo genv.tar.gz https://github.com/ks1686/genv/releases/latest/download/genv_4.8.2_linux_amd64.tar.gz
+curl -Lo genv.tar.gz https://github.com/ks1686/genv/releases/latest/download/genv_4.8.3_linux_amd64.tar.gz
 tar -xzf genv.tar.gz
 sudo mv genv /usr/local/bin/
 genv version
@@ -50,7 +50,7 @@ The bucket is self-hosted (not Scoop extras). `scoop install genv` needs a root
 **Windows (PowerShell zip):**
 
 ```powershell
-Invoke-WebRequest -Uri https://github.com/ks1686/genv/releases/latest/download/genv_4.8.2_windows_amd64.zip -OutFile genv.zip
+Invoke-WebRequest -Uri https://github.com/ks1686/genv/releases/latest/download/genv_4.8.3_windows_amd64.zip -OutFile genv.zip
 Expand-Archive genv.zip -DestinationPath .
 # put genv.exe on PATH, then:
 genv version
@@ -406,7 +406,7 @@ the command does.
 
 `genv updates start` registers a user systemd timer (Linux), launchd job (macOS), or Task Scheduler task (`schtasks`, Windows). Default behavior is check / log / notify for **tracked packages only**. Set `"autoApply": true` in the `updates` block to apply those tracked upgrades automatically. The timer is non-interactive: it never prompts for sudo or UAC, and skips packages that need elevation unless passwordless `sudo` allows them (logged in `updates.log`) unless the opt-in privileged helper is enabled and allows them. On Arch the helper upgrades the whole system, untracked packages included. OS vendor and firmware updates are not part of the checker. Use `genv upgrade` for that. `genv updates preflight` prints the effective unattended policy (eligible, deferred, excluded, unknown) from `updates.*` without refreshing indexes, prompting, or writing the spec or lock. It does not check whether an update exists. `--probe-sudo` runs the same `sudo -n true` probe the scheduler uses and never prompts. A registered check-only timer does not upgrade anything. Details: [SCHEMA.md](SCHEMA.md#updates).
 
-`genv updates helper` is a separate, root-owned path for privileged updates. `helper policy check` validates a policy file. `helper install` (already root; genv does not call sudo) copies this genv binary and writes a service definition without enabling it. `helper enable` / `helper disable` activate or deactivate the systemd unit or launchd plist. `helper serve` (root; used as ExecStart) listens on a unix socket, authenticates the peer UID against the policy caller, and runs allowlisted `apt`/`dnf` tracked upgrades or an optional whole-system upgrade. Arch does not support partial upgrades, so a `pacman` request is always a full `pacman -Syu` and needs `system.enabled` in the root policy. Stopping the helper waits for a running package operation. `helper uninstall` removes those files and keeps the audit log unless `--purge`. When the helper is enabled, an `autoApply` timer has it refresh the `apt` index and may delegate elevation-skipped tracked `pacman`/`apt`/`dnf` packages to it. On Arch, install `pacman-contrib` so the timer can find updates with `checkupdates`. It never asks for a full upgrade while a tracked `pacman`, `paru` or `yay` package is held by an `updates` filter or a version constraint, or is watched by a service that needs an interactive restart. Packages outside the policy are skipped without holding back the others; root policy remains the allowlist, and apart from that `pacman` case whole-system upgrades are never timer-driven. `genv updates preflight` reports helper reachability. Windows exits 4 with "not supported on this platform".
+`genv updates helper` is a separate, root-owned path for privileged updates. `helper policy check` validates a policy file. `helper install` (already root; genv does not call sudo) copies this genv binary and writes a service definition without enabling it. `helper enable` / `helper disable` activate or deactivate the systemd unit or launchd plist. `helper serve` (root; used as ExecStart) listens on a unix socket, authenticates the peer UID against the policy caller, and runs allowlisted `apt`/`dnf` tracked upgrades or an optional whole-system upgrade. Arch does not support partial upgrades, so a `pacman` request is always a full `pacman -Syu` and needs `system.enabled` in the root policy. Stopping the helper waits for a running package operation. `helper uninstall` removes those files and keeps the audit log (on macOS also the error log) unless `--purge`. When the helper is enabled, an `autoApply` timer has it refresh the `apt` index and may delegate elevation-skipped tracked `pacman`/`apt`/`dnf` packages to it. On Arch, install `pacman-contrib` so the timer can find updates with `checkupdates`. It never asks for a full upgrade while a tracked `pacman`, `paru` or `yay` package is held by an `updates` filter or a version constraint, or is watched by a service that needs an interactive restart. Packages outside the policy are skipped without holding back the others; root policy remains the allowlist, and apart from that `pacman` case whole-system upgrades are never timer-driven. `genv updates preflight` reports helper reachability. Windows exits 4 with "not supported on this platform".
 
 ### Exit codes
 
