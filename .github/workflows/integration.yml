@@ -100,6 +100,7 @@ jobs:
 
               echo "==> Building paru from AUR as builder"
               su -s /bin/bash builder -c "
+                set -e
                 for i in 1 2 3; do git clone https://aur.archlinux.org/paru.git /tmp/paru && break; sleep 20; done; test -f /tmp/paru/PKGBUILD
                 cd /tmp/paru
                 makepkg -si --noconfirm
@@ -171,6 +172,7 @@ jobs:
 
               echo "==> Building yay from AUR as builder"
               su -s /bin/bash builder -c "
+                set -e
                 for i in 1 2 3; do git clone https://aur.archlinux.org/yay.git /tmp/yay && break; sleep 20; done; test -f /tmp/yay/PKGBUILD
                 cd /tmp/yay
                 makepkg -si --noconfirm

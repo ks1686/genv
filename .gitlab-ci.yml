@@ -14,6 +14,7 @@ github-tests:
       import json, os, sys, time, urllib.error, urllib.request
       sha = os.environ["CI_COMMIT_SHA"]
       url = f"https://api.github.com/repos/ks1686/genv/actions/runs?per_page=100&head_sha={sha}"
+      need = {"CI", "Integration Tests", "Regression"}  # the workflows that run on every push
       end, last = time.time() + 85 * 60, None
       while time.time() < end:
           time.sleep(20 if last is None else 120)  # without a login GitHub allows 60 requests an hour
@@ -24,10 +25,12 @@ github-tests:
               print("GitHub did not answer, trying again:", e, flush=True)
               last = last or []
               continue
+          # One commit can have several runs of a workflow; the newest one counts.
+          runs = list({x["name"]: x for x in sorted(runs, key=lambda x: x["id"])}.values())
           state = sorted((x["name"], x["conclusion"] or x["status"], x["html_url"]) for x in runs)
           if state != last:
               print(*(" ".join(s) for s in state) if state else ["waiting for GitHub to get this commit"], sep="\n", flush=True)
-          if runs and state == last and all(x["status"] == "completed" for x in runs):
+          if need <= {x["name"] for x in runs} and state == last and all(x["status"] == "completed" for x in runs):
               bad = [x["name"] for x in runs if x["conclusion"] not in ("success", "skipped", "neutral")]
               sys.exit("failed on GitHub: " + ", ".join(bad) if bad else 0)
           last = state
