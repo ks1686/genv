@@ -106,14 +106,14 @@ jobs:
 
       - name: Set up Go
         if: steps.meta.outputs.mode == 'full'
-        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
           cache: false
 
       - name: Install cosign
         if: steps.meta.outputs.mode == 'full'
-        uses: sigstore/cosign-installer@7e8b541eb2e61bf99390e1afd4be13a184e9ebc5 # v3.10.1
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
 
       - name: Run unit test suite
         if: steps.meta.outputs.mode == 'full'
