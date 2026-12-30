@@ -6,10 +6,25 @@ limits how often it mirrors, so a tag pushed right after its commit can stay beh
 next push. If a tag has not reached GitHub after a few minutes, use **Update now** under
 Settings > Repository > Mirroring repositories.
 
-This repository publishes GitHub releases, a Homebrew cask, a Scoop manifest,
-and AUR packages automatically when an annotated tag is pushed. GoReleaser
-handles GitHub releases, Homebrew, and Scoop; a follow-up macOS workflow job
-publishes the AUR packages.
+A pushed tag makes GitHub Actions publish the GitHub release, the Homebrew cask and the
+Scoop manifest with GoReleaser. The AUR packages follow from the machine that makes the
+release, with `scripts/aur/publish.sh`.
+
+## The release key
+
+One SSH key, "pea pod", signs the tags and pushes the AUR packages, from whichever machine
+makes the release. Its fingerprint is `SHA256:78K5dvVmhPBb34YnPipfV3UjYeoDJzWWQIF+vDkcqXk`.
+The private half is never a file or a CI secret: an SSH agent holds it, and `RELEASE_AGENT` is
+the socket of that agent. The maintainer's `peapod-key` command finds the agent:
+
+- `peapod-key check` tests a real signature. If it fails, stop before anything is public.
+- `peapod-key tag vX.Y.Z -m "genv vX.Y.Z"` makes the signed tag and verifies it.
+- `peapod-key run CMD` runs a command with `RELEASE_AGENT` set.
+
+Without that command, set `RELEASE_AGENT` by hand, and sign with `SSH_AUTH_SOCK="$RELEASE_AGENT"`, `gpg.format=ssh`,
+`user.signingkey=~/.ssh/peapod_release.pub` and `Pea Pod <k.smires101@peapod.fyi>`; GitLab
+shows only that address as verified. Tags up to `v4.8.3` are older than this key and stay as
+they are.
 
 ---
 
@@ -231,117 +246,28 @@ scoop install genv
 
 ### 5. AUR (`genv-bin` and `genv`)
 
-Two AUR packages are published on every stable release. Both use the same `AUR_KEY` secret.
+Two AUR packages are published on every stable release, with the release key.
 
 - **`genv-bin`** — installs a pre-compiled binary downloaded from the GitHub release. Fast to install; no Go toolchain required.
 - **`genv`** — compiles from source using `go build`. Takes longer but lets users audit the build on their own machine.
 
 The two packages `conflict` with each other so users can only have one installed at a time.
-Each CI script updates an existing AUR package — it does not create a new one. The first publish of each must be done manually.
 
-**5a. Create an AUR account** at <https://aur.archlinux.org/> if you don't have one.
-
-**5b. Generate an SSH key** for AUR (use a dedicated key, not your main one):
-
-```bash
-ssh-keygen -t ed25519 -C "aur" -f ~/.ssh/aur
-# Leave passphrase empty — the CI script needs a passphrase-free key.
-```
-
-Add the public key to your AUR account: <https://aur.archlinux.org/account/> → SSH keys.
-
-**5c. Create the `genv-bin` package on AUR** (one-time manual step):
+`scripts/aur/<package>/` holds the `PKGBUILD` and `SRCINFO` of each package with placeholders for
+the version and the checksums. A change to one of the two files usually needs the same change in
+the other; on Arch, `makepkg --printsrcinfo` shows what `SRCINFO` should be.
 
 ```bash
-# Clone the (empty) AUR repo — this creates the package namespace
-git clone ssh://aur@aur.archlinux.org/genv-bin.git /tmp/genv-bin-aur
-cd /tmp/genv-bin-aur
-
-# Write an initial PKGBUILD pointing at the v0.2.0 release
-# (CI will update this on every subsequent tag push)
-cat > PKGBUILD << 'EOF'
-# Maintainer: ks1686 <ks1686@users.noreply.github.com>
-pkgname=genv-bin
-pkgver=0.2.0
-pkgrel=1
-pkgdesc="Track, sync, and reproduce your software environment across Linux, macOS, and WSL2."
-arch=('x86_64' 'aarch64')
-url="https://github.com/ks1686/genv"
-license=('MIT')
-provides=('genv')
-conflicts=('genv')
-source_x86_64=("https://github.com/ks1686/genv/releases/download/v${pkgver}/genv_${pkgver}_linux_amd64.tar.gz")
-source_aarch64=("https://github.com/ks1686/genv/releases/download/v${pkgver}/genv_${pkgver}_linux_arm64.tar.gz")
-# Fill in sha256sums after downloading the release artifacts:
-# sha256sum genv_0.2.0_linux_amd64.tar.gz genv_0.2.0_linux_arm64.tar.gz
-sha256sums_x86_64=('SKIP')
-sha256sums_aarch64=('SKIP')
-
-package() {
-    install -Dm755 "./genv" "${pkgdir}/usr/bin/genv"
-}
-EOF
-
-# Generate .SRCINFO (required by AUR)
-makepkg --printsrcinfo > .SRCINFO
-
-git add PKGBUILD .SRCINFO
-git commit -m "Initial release v0.2.0"
-git push
+peapod-key run scripts/aur/publish.sh X.Y.Z --dry-run   # everything except the push
+peapod-key run scripts/aur/publish.sh X.Y.Z
 ```
 
-> **Note on SKIP:** Replace `SKIP` with the real sha256sums from the release
-> `checksums.txt` before pushing. AUR will flag the package as untrustworthy
-> if SKIP is left in place.
+The script needs the GitHub release to exist, refuses prereleases and older versions, and leaves a
+package alone that is already up to date, so it can be run again after a failed connection. The
+AUR's host key is pinned in `scripts/aur/known_hosts`. Compare a new one with the fingerprints on
+<https://aur.archlinux.org/> before changing it.
 
-**5c-2. Create the `genv` source package on AUR** (one-time manual step):
-
-```bash
-git clone ssh://aur@aur.archlinux.org/genv.git /tmp/genv-src-aur
-cd /tmp/genv-src-aur
-
-cat > PKGBUILD << 'EOF'
-# Maintainer: ks1686 <ks1686@users.noreply.github.com>
-pkgname=genv
-pkgver=0.2.0
-pkgrel=1
-pkgdesc="Track, sync, and reproduce your software environment across Linux, macOS, and WSL2."
-arch=('x86_64' 'aarch64')
-url="https://github.com/ks1686/genv"
-license=('MIT')
-makedepends=('go')
-conflicts=('genv-bin')
-source=("${pkgname}-${pkgver}.tar.gz::https://github.com/ks1686/genv/archive/refs/tags/v${pkgver}.tar.gz")
-sha256sums=('SKIP')
-
-build() {
-    cd "genv-${pkgver}"
-    go build -trimpath -ldflags "-s -w -X main.version=${pkgver}" -o genv .
-}
-
-package() {
-    cd "genv-${pkgver}"
-    install -Dm755 genv "${pkgdir}/usr/bin/genv"
-}
-EOF
-
-makepkg --printsrcinfo > .SRCINFO
-git add PKGBUILD .SRCINFO
-git commit -m "Initial release v0.2.0"
-git push
-```
-
-**5d. Add the AUR SSH private key as a repository secret:**
-
-In `ks1686/genv` → Settings → Secrets and variables → Actions, add a secret named
-**`AUR_KEY`** containing the contents of `~/.ssh/aur` (the private key).
-
-```bash
-cat ~/.ssh/aur
-# Copy the entire output including -----BEGIN/END----- lines into the secret value
-```
-
-Users install after setup:
+Users install with:
 
 ```bash
 paru -S genv-bin   # pre-compiled binary (fast)
@@ -363,12 +289,13 @@ paru -S genv       # builds from source
 
 3. **Update CHANGELOG.md** — move the `Unreleased` section to the new version with today's date.
 
-4. **Create and push an annotated tag** to GitLab (`origin`). The mirror copies it to GitHub, where the release workflow runs:
+4. **Check the release key, then create and push a signed tag** to GitLab (`origin`). The mirror copies it to GitHub, where the release workflow runs:
 
    ```bash
    git checkout main
    git pull --ff-only origin main
-   git tag -a v0.1.0 -m "genv v0.1.0"
+   peapod-key check
+   peapod-key tag v0.1.0 -m "genv v0.1.0"
    git push origin v0.1.0
    ```
 
@@ -380,15 +307,11 @@ paru -S genv       # builds from source
    - Publish a GitHub Release with all artifacts
    - Push the Homebrew formula to `ks1686/homebrew-tap`
    - Push `genv.json` to `ks1686/scoop-bucket` (Scoop pipe continues on error — confirm the file landed)
-   - Push updated PKGBUILDs to AUR (`genv-bin` pre-compiled and `genv` source)
 
-   If GitHub/Homebrew succeeded but AUR failed (transient `aur.archlinux.org` SSH),
-   do **not** re-run the whole Release job (GoReleaser will hit `already_exists`).
-   Instead dispatch an AUR-only repair:
+   Then publish the AUR packages (skip this for a prerelease):
 
    ```bash
-   gh workflow run Release -f mode=aur-only -f version=4.0.3
-   gh run watch  # pick the new run
+   peapod-key run scripts/aur/publish.sh 0.1.0
    ```
 
 6. **Verify** by downloading one artifact and running:
