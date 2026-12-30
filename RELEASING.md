@@ -81,6 +81,7 @@ they are.
 | `v4.8.1` | Fixes for the privileged update helper (full upgrades on Arch, safe stop, no lost restarts) |
 | `v4.8.2` | No partial upgrades on Arch, hardened update helper |
 | `v4.8.3` | Update helper on macOS: complete uninstall and correct version status |
+| `v4.8.4` | Maintenance: new release key, AUR packages published outside GitHub Actions |
 
 Use pre-release suffixes (`-beta.N`, `-rc.N`) for any release that is not fully
 validated. GoReleaser's `skip_upload: auto` setting skips the Homebrew and Scoop

@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## v4.8.4 - 2026-12-30
+
+### Changed
+
+- Maintenance release; genv itself works as before. Release tags are signed with a new key, `SHA256:78K5dvVmhPBb34YnPipfV3UjYeoDJzWWQIF+vDkcqXk`, and the AUR packages are published with it instead of from GitHub Actions.
+
 ## v4.8.3 - 2026-12-27
 
 ### Fixed
